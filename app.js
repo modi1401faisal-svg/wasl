@@ -418,3 +418,405 @@ function viewMyRequests() {
     <div class="req-list">${mine.map(reqCard).join('') || '<p class="muted">لا توجد طلبات بعد — أرسل طلبك الأول من تبويب "طلب جديد".</p>'}</div>
   </section>`;
 }
+/* ------------------- قوائم العمل (المختبر / المراقب) ------------------ */
+function viewQueue(actionLabel, allowedStatus, hint) {
+  const pending = requests.filter(r => r.status === allowedStatus).length;
+  const rows = requests.map(r => `
+    <tr>
+      <td>${esc(r.contractorName)}</td>
+      <td>${TYPES[r.type]}</td>
+      <td>${esc(r.data.permitNo || '—')}</td>
+      <td>${esc(r.data.district || '')}${r.data.street ? ' — ' + esc(r.data.street) : ''}</td>
+      <td><span class="badge ${STATUS[r.status].cls}">${STATUS[r.status].label}</span></td>
+      <td>${r.status === allowedStatus
+        ? `<button type="button" class="btn primary sm-btn" data-open="${r.id}">${actionLabel}</button>`
+        : `<button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض</button>`}</td>
+    </tr>`).join('');
+  return `
+  <section class="card">
+    <h2 class="card-title">${hint}</h2>
+    <p class="muted" style="margin-bottom:12px">الطلبات الجاهزة للإجراء الآن: <b>${pending}</b></p>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>المقاول</th><th>نوع الطلب</th><th>التصريح</th><th>الموقع</th><th>الحالة</th><th>الإجراء</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="muted">لا توجد طلبات بعد</td></tr>'}</tbody>
+    </table></div>
+  </section>`;
+}
+
+/* ---------------------- لوحة المشرف: الرئيسية ------------------------ */
+function statCard(label, num, tone) {
+  return `<div class="stat ${tone || ''}"><b>${num}</b><span>${label}</span></div>`;
+}
+
+function viewDash() {
+  const c = { new: 0, lab_done: 0, inspected: 0, approved: 0, rejected: 0 };
+  requests.forEach(r => { if (c[r.status] !== undefined) c[r.status]++; });
+  const t = { repatch: 0, excavation: 0 };
+  requests.forEach(r => { t[r.type] = (t[r.type] || 0) + 1; });
+  const per = {};
+  requests.forEach(r => {
+    const k = r.contractorName || '—';
+    per[k] = per[k] || { total: 0, approved: 0, open: 0 };
+    per[k].total++;
+    if (r.status === 'approved') per[k].approved++;
+    else if (r.status !== 'rejected') per[k].open++;
+  });
+  const perRows = Object.entries(per).sort((a, b) => b[1].total - a[1].total).map(([name, s]) =>
+    `<tr><td>${esc(name)}</td><td>${s.total}</td><td>${s.approved}</td><td>${s.open}</td></tr>`).join('');
+  const act = [];
+  requests.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 7).forEach(r => {
+    const h = r.data.history || [];
+    const last = h[h.length - 1];
+    if (last) act.push(`<div class="tl-item"><span class="tl-dot"></span><div><b>${esc(last.action)}</b><small>${esc(r.contractorName)} — ${fmtDate(last.at)}</small></div></div>`);
+  });
+  return `
+  <section class="stats-grid">
+    ${statCard('إجمالي الطلبات', requests.length, '')}
+    ${statCard('بانتظار الفحص المختبري', c.new, '')}
+    ${statCard('بانتظار المعاينة الميدانية', c.lab_done, 'teal')}
+    ${statCard('بانتظار الاعتماد', c.inspected, 'sage')}
+    ${statCard('معتمدة', c.approved, 'ok')}
+    ${statCard('مرفوضة', c.rejected, 'no')}
+  </section>
+  <section class="card">
+    <h2 class="card-title">حسب نوع الطلب</h2>
+    <div class="chips">
+      <span class="chip">فحص مراحل إعادة الطبقات: <b>${t.repatch}</b></span>
+      <span class="chip">الاستلام النهائي لتصاريح الحفر: <b>${t.excavation}</b></span>
+    </div>
+  </section>
+  <section class="card">
+    <h2 class="card-title">ملخص المعاملات حسب المقاول</h2>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>المقاول</th><th>إجمالي الطلبات</th><th>معتمدة</th><th>قيد المتابعة</th></tr></thead>
+      <tbody>${perRows || '<tr><td colspan="4" class="muted">لا توجد طلبات بعد</td></tr>'}</tbody>
+    </table></div>
+  </section>
+  <section class="card">
+    <h2 class="card-title">آخر التحركات</h2>
+    <div class="timeline">${act.join('') || '<span class="muted">لا توجد تحركات بعد</span>'}</div>
+  </section>`;
+}
+
+/* ---------------------- لوحة المشرف: كل الطلبات ---------------------- */
+function viewAll() {
+  return `
+  <section class="card">
+    <h2 class="card-title">جميع الطلبات</h2>
+    <div class="filter-bar">
+      <select id="f-status">
+        <option value="">كل الحالات</option>
+        ${Object.entries(STATUS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}
+      </select>
+      <input id="f-search" type="text" placeholder="بحث باسم المقاول أو رقم التصريح…">
+    </div>
+    <div class="tbl-wrap"><table class="tbl">
+      <thead><tr><th>المقاول</th><th>نوع الطلب</th><th>التصريح</th><th>الموقع</th><th>الحالة</th><th>التاريخ</th><th></th></tr></thead>
+      <tbody id="all-body"></tbody>
+    </table></div>
+  </section>`;
+}
+
+/* ------------------------- ربط أحداث العرض --------------------------- */
+function bindView() {
+  $$('#view [data-open]').forEach(b => b.onclick = () => openRequest(b.dataset.open));
+
+  if (session.role === 'contractor' && currentTab === 'new') {
+    const form = $('#req-form');
+    if (form) {
+      form.innerHTML = formFields(($('input[name="req-type"]:checked') || {}).value || 'repatch');
+      $$('input[name="req-type"]').forEach(r => r.onchange = () => {
+        const t = $('input[name="req-type"]:checked').value;
+        form.innerHTML = formFields(t);
+      });
+      form.onsubmit = submitRequest;
+    }
+  }
+
+  if (session.role === 'supervisor' && currentTab === 'all') {
+    const fill = () => {
+      const st = $('#f-status').value;
+      const q = ($('#f-search').value || '').trim();
+      const list = requests.filter(r =>
+        (!st || r.status === st) &&
+        (!q || (r.contractorName || '').includes(q) || (r.data.permitNo || '').includes(q)));
+      $('#all-body').innerHTML = list.map(r => `
+        <tr>
+          <td>${esc(r.contractorName)}</td>
+          <td>${TYPES[r.type]}</td>
+          <td>${esc(r.data.permitNo || '—')}</td>
+          <td>${esc(r.data.district || '')}${r.data.street ? ' — ' + esc(r.data.street) : ''}</td>
+          <td><span class="badge ${STATUS[r.status].cls}">${STATUS[r.status].label}</span></td>
+          <td>${fmtDate(r.createdAt)}</td>
+          <td><button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض</button></td>
+        </tr>`).join('') || '<tr><td colspan="7" class="muted">لا توجد نتائج مطابقة</td></tr>';
+      $$('#all-body [data-open]').forEach(b => b.onclick = () => openRequest(b.dataset.open));
+    };
+    $('#f-status').onchange = fill;
+    $('#f-search').oninput = fill;
+    fill();
+  }
+}
+
+/* --------------------- نافذة التفاصيل والإجراءات --------------------- */
+function actionFormHtml(r) {
+  if (session.role === 'lab' && r.status === 'new') {
+    return `
+    <form id="act-form" class="subcard">
+      <h4>إدخال نتائج الفحص المختبري</h4>
+      <div class="form-grid">
+        <div class="field"><label>الاختبارات المنفذة *</label><input name="tests" required placeholder="مثال: الكثافة، العمق، النعومة"></div>
+        <div class="field"><label>النتيجة *</label>
+          <select name="result" required>
+            <option value="pass">ناجح / مطابق</option>
+            <option value="fail">غير مطابق</option>
+          </select></div>
+        <div class="field"><label>الفني المسؤول *</label><input name="tech" required></div>
+        <div class="field"><label>تاريخ الفحص *</label><input name="date" type="date" value="${today()}" required></div>
+        <div class="field full"><label>تفاصيل القيم والمقاييس</label><textarea name="values" rows="2" placeholder="قيم الاختبارات ومقارنتها بالمواصفات"></textarea></div>
+        <div class="field full"><label>ملاحظات المختبر</label><textarea name="notes" rows="2"></textarea></div>
+      </div>
+      <div class="form-actions"><button class="btn primary" type="submit">حفظ النتيجة وإرسالها للمعاينة</button></div>
+    </form>`;
+  }
+  if (session.role === 'inspector' && r.status === 'lab_done') {
+    return `
+    <form id="act-form" class="subcard">
+      <h4>تقرير المتابعة الميدانية</h4>
+      ${r.data.lab && r.data.lab.result === 'fail' ? '<p class="warn-note">تنبيه: نتيجة الفحص المختبري غير مطابقة.</p>' : ''}
+      <div class="form-grid">
+        <div class="field"><label>حالة الموقع *</label>
+          <select name="condition" required>
+            <option>مطابق للمواصفات</option>
+            <option>مطابق مع ملاحظات بسيطة</option>
+            <option>يحتاج إعادة تنفيذ</option>
+          </select></div>
+        <div class="field"><label>تاريخ المعاينة *</label><input name="date" type="date" value="${today()}" required></div>
+        <div class="field full"><label>الملاحظات الميدانية *</label><textarea name="notes" rows="3" required placeholder="وصف حالة الموقع والملاحظات"></textarea></div>
+      </div>
+      <div class="form-actions"><button class="btn primary" type="submit">حفظ التقرير وإرساله للاعتماد</button></div>
+    </form>`;
+  }
+  if (session.role === 'supervisor' && r.status !== 'approved' && r.status !== 'rejected') {
+    return `
+    <form id="act-form" class="subcard">
+      <h4>قرار المشرف</h4>
+      ${r.status !== 'inspected' ? '<p class="warn-note">تنبيه: لم تكتمل بعد مرحلة المختبر أو المعاينة الميدانية لهذا الطلب.</p>' : ''}
+      <div class="form-grid">
+        <div class="field"><label>القرار *</label>
+          <select name="decision" required>
+            <option value="approve">اعتماد الطلب</option>
+            <option value="reject">رفض الطلب</option>
+          </select></div>
+        <div class="field full"><label>تعليق المشرف</label><textarea name="comment" rows="2"></textarea></div>
+      </div>
+      <div class="form-actions"><button class="btn primary" type="submit">تسجيل القرار</button></div>
+    </form>`;
+  }
+  return '';
+}
+
+function detailHtml(r) {
+  const st = STATUS[r.status] || {};
+  const d = r.data;
+  const rows = pairs => pairs.filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
+  const basic = rows([
+    ['اسم المقاول', esc(r.contractorName)],
+    ['نوع الطلب', TYPES[r.type]],
+    ['رقم تصريح الحفر (بلدي)', esc(d.permitNo)],
+    ['تاريخ التصريح', esc(d.permitDate)],
+    ['الحي / المنطقة', esc(d.district)],
+    ['اسم الشارع', esc(d.street)]
+  ]);
+  const extra = r.type === 'repatch'
+    ? rows([
+        ['المرحلة المطلوب فحصها', esc(d.layer)],
+        ['تاريخ تنفيذ الطبقة', esc(d.execDate)],
+        ['الخلطة / المواد', esc(d.materials)]
+      ])
+    : rows([
+        ['طول الحفر (م)', esc(d.length)],
+        ['عرض الحفر (م)', esc(d.width)],
+        ['تاريخ الانتهاء من الأعمال', esc(d.finishDate)],
+        ['إعادة الرصف والتنظيف', esc(d.restore)]
+      ]);
+  const lab = d.lab ? `
+    <div class="subcard">
+      <h4>نتائج الفحص المختبري</h4>
+      <div class="kv-grid">${rows([
+        ['النتيجة', `<span class="${d.lab.result === 'pass' ? 'txt-ok' : 'txt-no'}">${d.lab.result === 'pass' ? 'ناجح / مطابق' : 'غير مطابق'}</span>`],
+        ['الاختبارات', esc(d.lab.tests)],
+        ['الفني المسؤول', esc(d.lab.tech)],
+        ['تاريخ الفحص', esc(d.lab.date)],
+        ['تفاصيل القيم', esc(d.lab.values)],
+        ['ملاحظات المختبر', esc(d.lab.notes)]
+      ])}</div>
+    </div>` : '';
+  const insp = d.inspection ? `
+    <div class="subcard">
+      <h4>تقرير المتابعة الميدانية</h4>
+      <div class="kv-grid">${rows([
+        ['حالة الموقع', esc(d.inspection.condition)],
+        ['المراقب', esc(d.inspection.by)],
+        ['تاريخ المعاينة', esc(d.inspection.date)],
+        ['الملاحظات الميدانية', esc(d.inspection.notes)]
+      ])}</div>
+    </div>` : '';
+  const dec = d.decision ? `
+    <div class="subcard">
+      <h4>قرار المشرف</h4>
+      <div class="kv-grid">${rows([
+        ['القرار', `<span class="${d.decision.decision === 'approve' ? 'txt-ok' : 'txt-no'}">${d.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</span>`],
+        ['المشرف', esc(d.decision.by)],
+        ['التاريخ', fmtDate(d.decision.at)],
+        ['التعليق', esc(d.decision.comment)]
+      ])}</div>
+    </div>` : '';
+  const hist = (d.history || []).slice().reverse().map(h => `
+    <div class="tl-item"><span class="tl-dot"></span>
+      <div><b>${esc(h.action)}</b><small>${esc(h.by)} — ${fmtDate(h.at)}</small>${h.note ? `<p>${esc(h.note)}</p>` : ''}</div>
+    </div>`).join('');
+  const attUrl = attachmentUrl(r);
+  const att = attUrl
+    ? `<a class="btn ghost sm-btn" href="${attUrl}" target="_blank" rel="noopener">عرض مرفق التصريح${r.attachmentName ? ' — ' + esc(r.attachmentName) : ''}</a>`
+    : (r.attachmentName ? `<span class="muted">مرفق: ${esc(r.attachmentName)}</span>` : '<span class="muted">لا يوجد مرفق</span>');
+  return `
+    <div class="status-line">
+      <span class="badge ${st.cls}">${st.label}</span>
+      <span class="muted">أُرسل في ${fmtDate(r.createdAt)}</span>
+    </div>
+    <div class="kv-grid">${basic}${extra}</div>
+    ${d.notes ? `<div class="subcard"><h4>ملاحظات المقاول</h4><p>${esc(d.notes)}</p></div>` : ''}
+    ${lab}${insp}${dec}
+    <div class="subcard"><h4>مرفق تصريح الحفر (بلدي)</h4>${att}</div>
+    <div class="subcard"><h4>سجل الحالة</h4><div class="timeline">${hist || '<span class="muted">لا توجد تحركات بعد</span>'}</div></div>
+    ${actionFormHtml(r)}
+    <div class="form-actions"><button id="print-btn" class="btn primary" type="button">طباعة النموذج</button></div>`;
+}
+
+function openRequest(id) {
+  const r = requests.find(x => x.id === id);
+  if (!r) return;
+  $('#modal-title').textContent = 'تفاصيل الطلب — ' + TYPES[r.type];
+  $('#modal-body').innerHTML = detailHtml(r);
+  $('#modal').classList.remove('hidden');
+  $('#print-btn').onclick = () => buildPrint(r);
+  const af = $('#act-form');
+  if (af) af.onsubmit = e => {
+    e.preventDefault();
+    const fd = new FormData(af);
+    if (session.role === 'lab') saveLab(r, fd);
+    else if (session.role === 'inspector') saveInspection(r, fd);
+    else if (session.role === 'supervisor') saveDecision(r, fd);
+  };
+}
+
+async function saveLab(r, fd) {
+  const data = { ...r.data };
+  data.lab = {
+    tests: fd.get('tests') || '', result: fd.get('result') || 'pass', tech: fd.get('tech') || '',
+    date: fd.get('date') || '', values: fd.get('values') || '', notes: fd.get('notes') || ''
+  };
+  data.history = [...(r.data.history || []), {
+    at: nowISO(), by: session.name, action: 'إدخال نتيجة الفحص المختبري',
+    note: data.lab.result === 'pass' ? 'النتيجة ناجحة / مطابقة' : 'النتيجة غير مطابقة'
+  }];
+  try {
+    await Store.updateRequest(r.id, { status: 'lab_done', data: JSON.stringify(data) });
+    $('#modal').classList.add('hidden');
+    toast('تم حفظ نتيجة الفحص المختبري وإرسال الطلب للمعاينة الميدانية');
+    renderView();
+  } catch (e) { toast('تعذر الحفظ: ' + e.message, false); }
+}
+
+async function saveInspection(r, fd) {
+  const data = { ...r.data };
+  data.inspection = {
+    condition: fd.get('condition') || '', by: session.name,
+    date: fd.get('date') || '', notes: fd.get('notes') || ''
+  };
+  data.history = [...(r.data.history || []), {
+    at: nowISO(), by: session.name, action: 'إضافة تقرير المتابعة الميدانية', note: data.inspection.condition
+  }];
+  try {
+    await Store.updateRequest(r.id, { status: 'inspected', data: JSON.stringify(data) });
+    $('#modal').classList.add('hidden');
+    toast('تم حفظ تقرير المعاينة الميدانية وإرسال الطلب لاعتماد المشرف');
+    renderView();
+  } catch (e) { toast('تعذر الحفظ: ' + e.message, false); }
+}
+
+async function saveDecision(r, fd) {
+  const decision = fd.get('decision') || 'approve';
+  const data = { ...r.data };
+  data.decision = { decision, comment: fd.get('comment') || '', by: session.name, at: nowISO() };
+  data.history = [...(r.data.history || []), {
+    at: nowISO(), by: session.name,
+    action: decision === 'approve' ? 'اعتماد الطلب من المشرف' : 'رفض الطلب من المشرف',
+    note: fd.get('comment') || ''
+  }];
+  try {
+    await Store.updateRequest(r.id, { status: decision === 'approve' ? 'approved' : 'rejected', data: JSON.stringify(data) });
+    $('#modal').classList.add('hidden');
+    toast(decision === 'approve' ? 'تم اعتماد الطلب' : 'تم رفض الطلب');
+    renderView();
+  } catch (e) { toast('تعذر الحفظ: ' + e.message, false); }
+}
+
+/* ----------------------------- الطباعة ------------------------------- */
+function buildPrint(r) {
+  const d = r.data;
+  const cell = (k, v) => `<tr><th>${k}</th><td>${esc(v) || '—'}</td></tr>`;
+  const labRows = d.lab ? `
+    <tr><th>نتيجة الفحص المختبري</th><td colspan="3"><b>${d.lab.result === 'pass' ? 'ناجح / مطابق' : 'غير مطابق'}</b> — الاختبارات: ${esc(d.lab.tests)}</td></tr>
+    <tr><th>الفني المسؤول</th><td>${esc(d.lab.tech)}</td><th>تاريخ الفحص</th><td>${esc(d.lab.date)}</td></tr>
+    <tr><th>تفاصيل القيم</th><td colspan="3">${esc(d.lab.values)}</td></tr>
+    <tr><th>ملاحظات المختبر</th><td colspan="3">${esc(d.lab.notes)}</td></tr>` : '';
+  const inspRows = d.inspection ? `
+    <tr><th>حالة الموقع (المعاينة)</th><td>${esc(d.inspection.condition)}</td><th>تاريخ المعاينة</th><td>${esc(d.inspection.date)}</td></tr>
+    <tr><th>المراقب الميداني</th><td>${esc(d.inspection.by)}</td><th></th><td></td></tr>
+    <tr><th>الملاحظات الميدانية</th><td colspan="3">${esc(d.inspection.notes)}</td></tr>` : '';
+  const decRows = d.decision ? `
+    <tr><th>قرار المشرف</th><td><b>${d.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</b></td><th>المشرف</th><td>${esc(d.decision.by)}</td></tr>
+    <tr><th>تعليق المشرف</th><td colspan="3">${esc(d.decision.comment)}</td></tr>` : '';
+  const typeRows = r.type === 'repatch' ? `
+    <tr><th>المرحلة المطلوب فحصها</th><td>${esc(d.layer)}</td><th>تاريخ تنفيذ الطبقة</th><td>${esc(d.execDate)}</td></tr>
+    <tr><th>الخلطة / المواد</th><td colspan="3">${esc(d.materials)}</td></tr>` : `
+    <tr><th>طول الحفر</th><td>${esc(d.length)} م</td><th>عرض الحفر</th><td>${esc(d.width)} م</td></tr>
+    <tr><th>تاريخ الانتهاء من الأعمال</th><td>${esc(d.finishDate)}</td><th>إعادة الرصف والتنظيف</th><td>${esc(d.restore)}</td></tr>`;
+  $('#print-area').innerHTML = `
+  <div class="print-doc">
+    <div class="print-head">
+      <div class="print-logo"></div>
+      <div><h2>منصة وصل</h2><h3>${TYPES[r.type]}</h3></div>
+    </div>
+    <table class="print-tbl">
+      <tr><th>اسم المقاول</th><td>${esc(r.contractorName)}</td><th>رقم المقاول</th><td>${esc(r.contractorNo)}</td></tr>
+      <tr><th>رقم تصريح الحفر (بلدي)</th><td>${esc(d.permitNo)}</td><th>تاريخ التصريح</th><td>${esc(d.permitDate)}</td></tr>
+      <tr><th>الحي / المنطقة</th><td>${esc(d.district)}</td><th>اسم الشارع</th><td>${esc(d.street)}</td></tr>
+      ${typeRows}
+      <tr><th>ملاحظات المقاول</th><td colspan="3">${esc(d.notes)}</td></tr>
+      ${labRows}${inspRows}${decRows}
+    </table>
+    <div class="print-signs">
+      <div>المقاول<br><span>${esc(r.contractorName)}</span><br>التوقيع: ....................</div>
+      <div>المختبر<br><span>${d.lab ? esc(d.lab.tech) : ''}</span><br>التوقيع: ....................</div>
+      <div>المراقب الميداني<br><span>${d.inspection ? esc(d.inspection.by) : ''}</span><br>التوقيع: ....................</div>
+      <div>اعتماد المشرف<br><span>${d.decision ? esc(d.decision.by) : ''}</span><br>التوقيع والختم: ....................</div>
+    </div>
+    <p class="print-foot">طُبع من منصة وصل في ${fmtDate(nowISO())}</p>
+  </div>`;
+  window.print();
+}
+
+/* ------------------------------ البداية ------------------------------ */
+seedLocal();
+session = readLS(LS.session, null);
+
+ $('#modal-close').onclick = () => $('#modal').classList.add('hidden');
+ $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') $('#modal').classList.add('hidden'); });
+ $('#logout-btn').onclick = () => { localStorage.removeItem(LS.session); location.reload(); };
+
+bindLogin();
+
+if (session && session.name && session.role) enterApp();
