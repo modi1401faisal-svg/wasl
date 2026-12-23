@@ -19,10 +19,9 @@
 /* ------------------------------ الإعدادات ---------------------------- */
 const CONFIG = {
   endpoint: 'https://cloud.appwrite.io/v1',
-  projectId: '6b2c0bd0002e87caedf0',   // معرف مشروعك في Appwrite
-  databaseId: 'wasl_db',
-  usersTableId: 'users',               // معرف جدول المستخدمين
-  requestsTableId: 'requests',         // معرف جدول الطلبات
+  databaseId: '6b2c0f84001d32499420',  // معرف قاعدة البيانات
+  usersTableId: '6b2c0fd700306ddd346a', // معرف جدول المستخدمين
+  requestsTableId: '6b2c2cfd003d4aa68c00', // معرف جدول الطلبات
   bucketId: '6b2c13c3000f329d955b'     // معرف حاوية المرفقات (attachments)
 };
 const TBL = {
