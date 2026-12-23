@@ -1,0 +1,80 @@
+<! DOCTYPE html>
+<html lang="ar" dir="rtl">
+<رأس>
+<meta charset="UTF-8">
+<الاسم الوصفي="عرض العرض" المحتوى="العرض=عرض الجهاز، المقياس الأولي=1">
+<الاسم الميتا="لون الموضوع" المحتوى="#183B43">
+<العنوان>منصة وصل | إدارة معاملات المقاولين</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<رابط rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<رابط href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="ورقة الأنماط">
+<link rel="Stylesheet" href="css/styles.css">
+<script src="https://cdn.jsdelivr.net/npm/appwrite@21/dist/iife/sdk.js"></script>
+</رأس>
+<الجسم>
+
+<!-- ===== شاشة الدخول (بالاسم — بدون بريد إلكتروني) ===== -->
+<معرف div = "شاشة تسجيل الدخول" الفئة = "شاشة تسجيل الدخول">
+  <فئة div = "بطاقة تسجيل الدخول">
+    <فئة DIV="علامة الشعار LG"></DIV>
+    <h1>منصة وصل</h1>
+    <p class="login-sub">منصة إلكترونية لإدارة طلبات فحص مراحل إعادة طبقات الطريق والاستلام النهائي لتصاريح الحفر</p>
+    <معرف النموذج = "login-form" الإكمال التلقائي="إيقاف">
+      <فئة div = "حقل">
+        <label for="login-name">الاسم</label>
+        <معرف الإدخال = "login-name" type="text" نائب = "اكتب اسمك كما هو مسجل في النظام" مطلوب>
+      </قسم>
+      <فئة div = "حقل">
+        <label for="login-pass">كلمة المرور</label>
+        <معرف الإدخال = "login-pass" النوع = "password" نائب نائب = "كلمة المرور" مطلوب>
+      </قسم>
+      <معرف div = "login-error" class="login-error hidden" ></div>
+      <button class="btn primary block" type="submit">تسجيل الدخول</button>
+      <p class="login-note">يتم الدخول بالاسم المسجل في النظام — دون بريد إلكتروني</p>
+      <معرف DIV="demo-hint" class="demo-hint hidden"></div>
+    </الشكل>
+  </قسم>
+</قسم>
+
+<!-- ===== التطبيق ===== -->
+<معرف div = "app" class="app hidden">
+  <فئة الرأس="الشريط الأعلى">
+    <فئة DIV="العلامة التجارية">
+      <فئة DIV="شعار علامة SM"></DIV>
+      <فئة DIV="العلامة التجارية-النصية">
+        <strong>منصة وصل</strong>
+        <معرف span="role-label"></span>
+      </قسم>
+    </قسم>
+    <فئة div="user-box">
+      <معرف span="user-name"></span>
+      <معرف الزر = "تسجيل الخروج-BTN" الفئة="btn ghost sm-btn" النوع ="button">خروج</button>
+    </قسم>
+  </رأس>
+
+  <معرف التنقل="tabs" class="tabs"></nav>
+  <معرف DIV=فئة "البانر الوضعي" = "البانر المخفي" ></DIV>
+  <معرف رئيسي="عرض" الفئة="عرض"></main>
+
+  <فئة footer="footer">منصة وصل — نظام إدارة معاملات المقاولين (فحص الطبقات والاستلام النهائي لتصاريح الحفر)</footer >
+</قسم>
+
+<!-- ===== نافذة التفاصيل والإجراءات ===== -->
+<معرف div = "modal" class="modal hidden" role="dialog" aria-modal="true">
+  <فئة div = "بطاقة مودال">
+    <فئة div = "رأس مودال">
+      <معرف h3="modal-title"></h3>
+      < زر id="modal-close" class="btn ghost sm-btn" type="button">إغلاق</button>
+    </قسم>
+    <معرف div = فئة "جسم مودال" = "جسم مودال"></div>
+  </قسم>
+</قسم>
+
+<!-- ===== منطقة الطباعة ===== -->
+<معرف DIV="منطقة الطباعة"></div>
+
+<معرف div = فئة "toast" = "toast hidden" ></div>
+
+<script src="js/app.js"></script>
+</الجسم>
+</HTML>
