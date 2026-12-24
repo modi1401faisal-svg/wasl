@@ -340,3 +340,18 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
 .off-trio input:disabled{color:#1c2b33;-webkit-text-fill-color:#1c2b33;opacity:1;background:transparent;border-bottom-style:dashed}
 .off-trio input:not(:disabled){background:#fff8ea;border-bottom-color:var(--gold)}
 .trio-edit-box{border-inline-start:4px solid var(--gold)}
+
+/* ===== خانات المسؤولين داخل مربعاتها الأصلية (مهندس المشروع/المستلم/مدير المشروع) ===== */
+.off-official-box .off-input:disabled{color:#1c2b33;-webkit-text-fill-color:#1c2b33;opacity:1;background:transparent;border-bottom-style:dotted}
+.off-official-box .off-input:not(:disabled){background:#fff8ea;border-bottom-color:var(--gold)}
+.sig-spot{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sig-pad-sm{width:240px;height:76px;border:2px dashed var(--dark);border-radius:8px;background:#fff;touch-action:none;cursor:crosshair;display:block}
+.off-boxes2{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+@media (max-width:760px){
+  .off-boxes2{grid-template-columns:1fr}
+  .sig-pad-sm{width:190px;height:64px}
+}
+/* ختم نتيجة الاعتماد داخل الاستمارة */
+.decision-stamp.in-form{margin:14px 0 0;font-size:.9rem}
+/* شريط حفظ خانات المسؤول */
+.official-save-bar{border-inline-start:4px solid var(--gold)}
