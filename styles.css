@@ -198,6 +198,10 @@ body{font-family:'Tajawal','Segoe UI',Tahoma,sans-serif;color:var(--ink);directi
   body::before{content:none !important}
 }
 .print-doc{font-family:'Tajawal',sans-serif;color:#000;padding:8px}
+.print-reqline{font-size:.85rem;font-weight:700;color:#333;border-bottom:1px solid #bbb;padding-bottom:6px;margin-bottom:8px}
+.p-off-head{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px}
+.p-kg{display:flex;flex-direction:column;gap:1px;font-weight:800;font-size:11px;text-align:right;color:#000}
+.p-logo{height:48px;width:auto;max-width:18%;object-fit:contain;flex:none}
 .print-head{display:flex;align-items:center;gap:14px;border-bottom:3px double #183B43;padding-bottom:12px;margin-bottom:14px}
 .print-logo{width:70px;height:70px;flex:none;background:var(--wasl-logo) center/contain no-repeat}
 .print-head h2{font-size:1.3rem;color:#183B43}
@@ -242,10 +246,11 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
 
 /* ===== الاستمارتان الرسميتان (نموذجان ورقيان إلكترونيان) ===== */
 .official-form{border:2px solid var(--dark);border-radius:12px;background:#fff;padding:16px 16px 18px;margin-bottom:18px}
-.off-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid var(--dark);padding-bottom:10px;margin-bottom:12px}
+.off-head{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:2px solid var(--dark);padding-bottom:10px;margin-bottom:12px}
 .off-kingdom{display:flex;flex-direction:column;gap:2px;font-weight:800;color:var(--dark);font-size:.95rem;text-align:right}
 .off-kingdom span:nth-child(3){color:var(--gold);letter-spacing:1px}
-.off-office{height:64px;width:auto;max-width:26%;object-fit:contain;flex:none}
+.off-amana{height:70px;width:auto;max-width:20%;object-fit:contain;flex:none}
+.off-office{height:64px;width:auto;max-width:22%;object-fit:contain;flex:none}
 .off-title{text-align:center;color:var(--dark);font-size:1.15rem;margin:6px 0 2px}
 .off-addr{text-align:center;color:var(--ink);font-weight:700;font-size:.9rem;margin-bottom:10px}
 .off-addr-sm{text-align:center;font-weight:700;font-size:.88rem;margin-bottom:8px;color:var(--ink)}
@@ -288,8 +293,8 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
 .chk-off{color:var(--muted);white-space:nowrap}
 .off-detail-tbl .sec{background:#ecece6;font-weight:800;color:var(--dark)}
 
-/* ===== طباعة الاستمارتين الرسميتين ===== */
-.p-off-head{display:flex;flex-direction:column;text-align:center;border:2px solid #183B43;border-radius:6px;padding:6px;font-weight:800;color:#183B43;margin-bottom:8px}
+/* ===== طباعة الاستمارتين الرسميتين =====
+   (.p-off-head و .p-kg و .p-logo معرّفة أعلاه بجانب قواعد الطباعة العامة — ترويسة أفقية بالشعارين) */
 .p-off-title{text-align:center;color:#183B43;margin:8px 0 2px;text-decoration:underline}
 .p-addr{text-align:center;font-weight:700;margin-bottom:6px}
 .p-sig{max-height:46px;max-width:140px;vertical-align:middle}
@@ -319,10 +324,17 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
   .forms-logos .fl-amana{height:54px}
   .forms-logos .fl-office{height:44px;left:6px;max-width:22%}
   .off-office{height:44px;max-width:30%}
+  .off-amana{height:44px;max-width:24%}
+  .off-head{flex-wrap:wrap}
 }
 
 /* الاستمارتان في وضع الاطلاع (صفحة المشرف والمعاينة): نفس الشكل المعبأ دون تعديل */
 .forms-as-sent input:disabled,.forms-as-sent select:disabled,.forms-as-sent textarea:disabled{color:#1c2b33;opacity:1;-webkit-text-fill-color:#1c2b33;background:transparent}
+
+/* نتيجة الاعتماد تظهر على الاستمارتين (قرار على الطلب نفسه — دون إنشاء استمارة جديدة) */
+.decision-stamp{border:2px solid;border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:.95rem;line-height:1.8;background:#fff}
+.decision-stamp.st-ok{border-color:var(--ok);color:var(--ok);background:#f2f8f4}
+.decision-stamp.st-no{border-color:var(--no);color:var(--no);background:#faf1ef}
 
 /* ===== حقول الاستلام والتوقيع: مقفلة على المقاول (عرض فقط) وتُفتح للمشرف والمراقبين ===== */
 .off-trio input:disabled{color:#1c2b33;-webkit-text-fill-color:#1c2b33;opacity:1;background:transparent;border-bottom-style:dashed}
