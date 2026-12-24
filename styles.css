@@ -23,7 +23,8 @@
 
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:'Tajawal','Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink);direction:rtl}
+html{background:var(--bg)}
+body{font-family:'Tajawal','Segoe UI',Tahoma,sans-serif;color:var(--ink);direction:rtl}
 .hidden{display:none !important}
 .muted{color:var(--muted);font-size:.9rem}
 .txt-ok{color:var(--ok);font-weight:800}
@@ -194,6 +195,7 @@ body{font-family:'Tajawal','Segoe UI',Tahoma,sans-serif;background:var(--bg);col
   body > *:not(#print-area){display:none !important}
   #print-area{display:block !important}
   body{background:#fff}
+  body::before{content:none !important}
 }
 .print-doc{font-family:'Tajawal',sans-serif;color:#000;padding:8px}
 .print-head{display:flex;align-items:center;gap:14px;border-bottom:3px double #183B43;padding-bottom:12px;margin-bottom:14px}
@@ -220,3 +222,20 @@ body{font-family:'Tajawal','Segoe UI',Tahoma,sans-serif;background:var(--bg);col
   .user-box{font-size:.85rem}
   .tab{padding:9px 14px}
 }
+
+/* ===== الاستمارتان جنب بعض (نموذج الطلب المزدوج) ===== */
+.dual-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.form-pane{border:1.5px solid var(--line);border-radius:13px;padding:14px;background:#fbfaf6}
+.form-pane .field{margin-bottom:12px}
+.form-pane .field:last-child{margin-bottom:0}
+.pane-head{display:flex;flex-direction:column;gap:4px;padding-bottom:10px;margin-bottom:12px;border-bottom:1px dashed var(--line)}
+.pane-num{align-self:flex-start;font-size:.72rem;font-weight:800;color:#fff;background:var(--dark);padding:3px 10px;border-radius:999px}
+.pane-head strong{font-size:1rem;color:var(--dark);line-height:1.5}
+.pane-desc{font-size:.8rem;color:var(--muted);line-height:1.7}
+@media (max-width:860px){
+  .dual-grid{grid-template-columns:1fr}
+}
+
+/* ===== خلفية شعار وصل في الشاشة الرئيسية (خفيفة ولا تشوش على المحتوى) ===== */
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
+  background:var(--wasl-bg) center 42%/min(620px,74vw) no-repeat;opacity:.07}
