@@ -61,8 +61,12 @@ const STATUS = {
 };
 const TYPES = {
   repatch:    'فحص مرحلة إعادة طبقات الطريق',
-  excavation: 'الاستلام النهائي لتصريح الحفر'
+  excavation: 'الاستلام النهائي لتصريح الحفر',
+  both:       'الاستمارتان معًا (فحص الطبقات + الاستلام النهائي)'
 };
+const typeLabel = r => r.type === 'both'
+  ? 'فحص مرحلة إعادة طبقات الطريق + الاستلام النهائي لتصريح الحفر'
+  : (TYPES[r.type] || '');
 const ROLES = { contractor: 'مقاول', lab: 'المختبر', inspector: 'مراقب ميداني', supervisor: 'المشرف' };
 
 /* ------------------------------ Appwrite ----------------------------- */
@@ -118,35 +122,56 @@ function normalizeReq(d) {
 
 const Store = {
   mode: MODE,
-  async login(name, password) {
-    // تطبيع خفيف: إزالة المسافات الزائدة، توحيد حالة الأحرف، حذف التشكيل والتطويل
-    const norm = s => String(s || '').toLowerCase()
+  // تطبيع خفيف: مسافات، حالة أحرف، تشكيل وتطويل، أرقام عربية شرقية، همزات، محارف خفية من النسخ
+  _norm(s) {
+    return String(s || '').toLowerCase()
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
       .replace(/[\u064B-\u0652\u0640]/g, '')
+      .replace(/[\u0660-\u0669]/g, d => String.fromCharCode(d.charCodeAt(0) - 0x0660 + 48))
+      .replace(/[\u06F0-\u06F9]/g, d => String.fromCharCode(d.charCodeAt(0) - 0x06F0 + 48))
+      .replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
       .replace(/\s+/g, ' ').trim();
-    const squash = s => norm(s).replace(/\s+/g, '');
-    const nn = norm(name), np = norm(password);
-    const sq = squash(name), sqp = squash(password);
-    let users = [];
+  },
+  _squash(s) { return this._norm(s).replace(/\s+/g, ''); },
+  // قائمة المستخدمين: من السحابة (وضع التطبيق) أو من الذاكرة المحلية
+  async allUsers() {
     if (MODE === 'appwrite') {
-      // المحاولة الأولى: مطابقة مباشرة بالضبط
-      const q = [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', String(password || '')), aw.Q.limit(1)];
       const res = aw.api === 'rows'
-        ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: q })
-        : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
-      const hit = (res.rows || res.documents || [])[0];
-      if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
-      // المحاولة الثانية: مطابقة متسامحة (حالة الأحرف، المسافات، التشكيل)
-      const all = aw.api === 'rows'
         ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: [aw.Q.limit(100)] })
         : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, [aw.Q.limit(100)]);
-      users = all.rows || all.documents || [];
-    } else {
-      users = readLS(LS.users, []);
+      return res.rows || res.documents || [];
     }
+    return readLS(LS.users, []);
+  },
+  async login(name, password) {
+    const norm = s => this._norm(s);
+    const squash = s => this._squash(s);
+    const nn = norm(name), np = norm(password);
+    const sq = squash(name), sqp = squash(password);
+    if (MODE === 'appwrite') {
+      // المحاولة الأولى: مطابقة مباشرة بالضبط (أسرع مسار)
+      const q = [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', String(password || '')), aw.Q.limit(1)];
+      try {
+        const res = aw.api === 'rows'
+          ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: q })
+          : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
+        const hit = (res.rows || res.documents || [])[0];
+        if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
+      } catch (e) { /* نكمل إلى المطابقة المتسامحة */ }
+    }
+    // المطابقة المتسامحة على قائمة المستخدمين كاملة
+    let users = [];
+    let cloudFailed = false;
+    try { users = await this.allUsers(); } catch (e) { cloudFailed = true; }
     const u = users.find(x =>
       (norm(x.name) === nn && norm(x.password) === np) ||
       (squash(x.name) === sq && squash(x.password) === sqp));
-    if (!u) throw new Error('الاسم أو كلمة المرور غير صحيحة — تأكد من الكتابة كما هي بالضبط');
+    if (!u) {
+      const names = users.map(x => x.name).filter(Boolean).join('، ');
+      throw new Error('الاسم أو كلمة المرور غير صحيحة'
+        + (names ? ' — الأسماء المتاحة: ' + names
+                 : (cloudFailed ? ' — تعذّر قراءة الحسابات من السحابة، تحقق من الاتصال' : ' — لا توجد حسابات مسجلة')));
+    }
     return { id: u.$id, name: u.name, role: u.role, contractorNo: u.contractorNo || '' };
   },
 
@@ -286,6 +311,20 @@ function bindLogin() {
     $('#demo-hint').classList.remove('hidden');
     $('#demo-hint').innerHTML = '<b>حسابات التجربة (الوضع المحلي):</b><br>' +
       'المشرف / admin123 &nbsp;•&nbsp; المختبر / lab123 &nbsp;•&nbsp; المراقب / insp123 &nbsp;•&nbsp; مقاول 1 / 123456';
+  } else {
+    // وضع السحابة: جلب الحسابات الفعلية وعرضها لتسهيل الدخول
+    const hint = $('#demo-hint');
+    hint.classList.remove('hidden');
+    hint.innerHTML = '<b>جارِ تحميل الحسابات…</b>';
+    Store.allUsers().then(rows => {
+      const list = rows.filter(r => r.name);
+      hint.innerHTML = list.length
+        ? '<b>الحسابات المسجلة في النظام (الاسم / كلمة المرور):</b><br>' +
+          list.map(r => (r.name || '') + ' / ' + (r.password || '')).join(' &nbsp;•&nbsp; ')
+        : '<b>تنبيه: لا توجد حسابات في السحابة — أخبر الدعم لإضافتها.</b>';
+    }).catch(() => {
+      hint.innerHTML = '<b>تعذر قراءة الحسابات من السحابة — تحقق من الاتصال بالإنترنت.</b>';
+    });
   }
   $('#login-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -309,110 +348,101 @@ function bindLogin() {
 }
 
 /* ------------------------- طلب جديد (المقاول) ------------------------ */
+/* الطلب الواحد يحتوي الاستمارتين معًا وتُرسلان معًا */
+const LAYERS = ['الطبقة الأساسية', 'طبقة الأساس المكسو', 'الطبقة الرباطة الأولى', 'الطبقة الرباطة الثانية', 'الطبقة الأسفلتية النهائية'];
+const RESTORES = ['تمت بالكامل', 'تمت جزئياً'];
+
 function viewNewRequest() {
   return `
   <section class="card">
-    <h2 class="card-title">إرسال طلب جديد</h2>
-    <div class="type-picker">
-      <label class="type-card">
-        <input type="radio" name="req-type" value="repatch" checked>
-        <div><strong>فحص مرحلة إعادة طبقات الطريق</strong>
-        <span>طلب فحص أحد مراحل رصف الطبقات قبل متابعة الأعمال، مع إرفاق تصريح الحفر من بلدي</span></div>
-      </label>
-      <label class="type-card">
-        <input type="radio" name="req-type" value="excavation">
-        <div><strong>الاستلام النهائي لتصريح الحفر</strong>
-        <span>طلب الاعتماد النهائي بعد إتمام الأعمال وإعادة الرصف والتنظيف، مع إرفاق التصريح</span></div>
-      </label>
-    </div>
-    <form id="req-form" class="form-grid"></form>
+    <h2 class="card-title">إرسال طلب جديد — الاستمارتان معًا</h2>
+    <p class="muted" style="margin-bottom:12px;line-height:1.9">عبّئ الاستمارتين في هذا الطلب وسيُرسلان معًا كطلب واحد: <b>الاستمارة الأولى</b> فحص مرحلة إعادة طبقات الطريق، و<b>الاستمارة الثانية</b> الاستلام النهائي لتصريح الحفر.</p>
+    <form id="req-form" class="form-grid">
+      <div class="section-title full">بيانات تصريح الحفر (بلدي) — مشتركة بين الاستمارتين</div>
+      <div class="field"><label>رقم تصريح الحفر (بلدي) *</label><input name="permitNo" required placeholder="مثال: BL-2026-000000"></div>
+      <div class="field"><label>تاريخ التصريح *</label><input name="permitDate" type="date" required></div>
+      <div class="field"><label>الحي / المنطقة *</label><input name="district" required placeholder="اسم الحي"></div>
+      <div class="field"><label>اسم الشارع *</label><input name="street" required placeholder="اسم الشارع أو رقمه"></div>
+      <div class="section-title full">الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</div>
+      <div class="field"><label>المرحلة المطلوب فحصها *</label>
+        <select name="rp_layer" required>
+          <option value="">اختر المرحلة…</option>
+          ${LAYERS.map(l => `<option>${l}</option>`).join('')}
+        </select></div>
+      <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date"></div>
+      <div class="field full"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" placeholder="مثال: خلطة أسفلتية بدرجة …"></div>
+      <div class="section-title full">الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</div>
+      <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required></div>
+      <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required></div>
+      <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required></div>
+      <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
+        <select name="ex_restore" required>
+          <option value="">اختر…</option>
+          ${RESTORES.map(x => `<option>${x}</option>`).join('')}
+        </select></div>
+      <div class="field full"><label>ملاحظات المقاول</label><textarea name="notes" rows="3" placeholder="أي ملاحظات تخص الطلب"></textarea></div>
+      <div class="field full"><label>مرفق تصريح الحفر من بلدي — صورة أو PDF *</label><input name="attachment" type="file" accept="image/*,.pdf" required class="file-input"></div>
+      <div class="form-actions full">
+        <button type="submit" class="btn primary">إرسال الطلب (الاستمارتان معًا)</button>
+        <button type="reset" class="btn ghost">تفريغ الحقول</button>
+      </div>
+    </form>
   </section>`;
-}
-
-function formFields(type) {
-  const common = `
-    <div class="field"><label>رقم تصريح الحفر (بلدي) *</label><input name="permitNo" required placeholder="مثال: BL-2026-000000"></div>
-    <div class="field"><label>تاريخ التصريح *</label><input name="permitDate" type="date" required></div>
-    <div class="field"><label>الحي / المنطقة *</label><input name="district" required placeholder="اسم الحي"></div>
-    <div class="field"><label>اسم الشارع *</label><input name="street" required placeholder="اسم الشارع أو رقمه"></div>`;
-  const extra = type === 'repatch' ? `
-    <div class="field"><label>المرحلة المطلوب فحصها *</label>
-      <select name="layer" required>
-        <option value="">اختر المرحلة…</option>
-        <option>الطبقة الأساسية</option>
-        <option>طبقة الأساس المكسو</option>
-        <option>الطبقة الرباطة الأولى</option>
-        <option>الطبقة الرباطة الثانية</option>
-        <option>الطبقة الأسفلتية النهائية</option>
-      </select></div>
-    <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="execDate" type="date"></div>
-    <div class="field full"><label>نوع الخلطة / المواد المستخدمة</label><input name="materials" placeholder="مثال: خلطة أسفلتية بدرجة …"></div>` : `
-    <div class="field"><label>طول الحفر (م) *</label><input name="length" type="number" min="0" step="0.1" required></div>
-    <div class="field"><label>عرض الحفر (م) *</label><input name="width" type="number" min="0" step="0.1" required></div>
-    <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="finishDate" type="date" required></div>
-    <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
-      <select name="restore" required>
-        <option value="">اختر…</option>
-        <option>تمت بالكامل</option>
-        <option>تمت جزئياً</option>
-      </select></div>`;
-  return common + extra + `
-    <div class="field full"><label>ملاحظات المقاول</label><textarea name="notes" rows="3" placeholder="أي ملاحظات تخص الطلب"></textarea></div>
-    <div class="field full"><label>مرفق تصريح الحفر من بلدي — صورة أو PDF *</label><input name="attachment" type="file" accept="image/*,.pdf" required class="file-input"></div>
-    <div class="form-actions full">
-      <button type="submit" class="btn primary">إرسال الطلب</button>
-      <button type="reset" class="btn ghost">تفريغ الحقول</button>
-    </div>`;
 }
 
 async function submitRequest(e) {
   e.preventDefault();
   const form = e.target;
-  const checked = $('input[name="req-type"]:checked');
-  const type = checked ? checked.value : 'repatch';
   const btn = form.querySelector('button[type=submit]');
   btn.disabled = true; btn.textContent = 'جارِ الإرسال…';
   try {
     const file = form.attachment.files[0];
     const att = await Store.uploadAttachment(file);
     const fd = new FormData(form);
-    const data = {};
-    ['permitNo','permitDate','district','street','layer','execDate','materials','length','width','finishDate','restore','notes']
-      .forEach(k => { const val = fd.get(k); if (val) data[k] = val; });
+    const g = k => { const v = fd.get(k); return v ? String(v) : ''; };
+    const data = {
+      permitNo: g('permitNo'), permitDate: g('permitDate'),
+      district: g('district'), street: g('street'),
+      repatch:    { layer: g('rp_layer'), execDate: g('rp_execDate'), materials: g('rp_materials') },
+      excavation: { length: g('ex_length'), width: g('ex_width'), finishDate: g('ex_finishDate'), restore: g('ex_restore') },
+      notes: g('notes')
+    };
     if (att.dataUrl) data.attachmentData = att.dataUrl;
-    data.history = [{ at: nowISO(), by: session.name, action: 'إرسال الطلب من المقاول', note: '' }];
+    data.history = [{ at: nowISO(), by: session.name, action: 'إرسال الطلب (الاستمارتان معًا) من المقاول', note: '' }];
     await Store.createRequest({
       contractorName: session.name,
       contractorNo: session.contractorNo || '',
-      type: type,
+      type: 'both',
       status: 'new',
       data: JSON.stringify(data),
       attachmentId: att.id && att.id !== 'local' ? att.id : '',
       attachmentName: att.name || ''
     });
     form.reset();
-    toast('تم إرسال الطلب بنجاح — تابع حالته من تبويب "طلباتي وسجل الحالات"');
+    toast('تم إرسال الطلب بالاستمارتين بنجاح — تابع حالته من تبويب "طلباتي وسجل الحالات"');
     currentTab = 'myreq'; renderTabs(); renderView();
   } catch (err) {
     toast(err.message || 'تعذر إرسال الطلب', false);
-    btn.disabled = false; btn.textContent = 'إرسال الطلب';
+    btn.disabled = false; btn.textContent = 'إرسال الطلب (الاستمارتان معًا)';
   }
 }
 
 /* ----------------------- طلباتي (المقاول) ---------------------------- */
 function reqCard(r) {
   const st = STATUS[r.status] || {};
-  const labLine = r.data.lab
+  // خطوط الجولة السابقة لا تظهر إلا بعد خروج الطلب من حالة "جديد" (بعد إعادة الإرسال)
+  const showRound = r.status !== 'new';
+  const labLine = showRound && r.data.lab
     ? `<span>نتيجة المختبر: <b class="${r.data.lab.result === 'pass' ? 'txt-ok' : 'txt-no'}">${r.data.lab.result === 'pass' ? 'ناجح' : 'غير مطابق'}</b></span>`
     : '';
-  const decLine = r.data.decision
+  const decLine = showRound && r.data.decision
     ? `<span>قرار المشرف: <b class="${r.data.decision.decision === 'approve' ? 'txt-ok' : 'txt-no'}">${r.data.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</b></span>`
     : '';
   return `
   <div class="req-card">
     <div class="req-head">
       <div>
-        <span class="req-type">${TYPES[r.type]}</span>
+        <span class="req-type">${TYPES[r.type] || ''}</span>
         <h3>تصريح رقم ${esc(r.data.permitNo || '—')}</h3>
         <p>${esc(r.data.district || '')}${r.data.street ? ' — ' + esc(r.data.street) : ''}</p>
       </div>
@@ -421,6 +451,7 @@ function reqCard(r) {
     <div class="req-meta"><span>أُرسل: ${fmtDate(r.createdAt)}</span>${labLine}${decLine}</div>
     <div class="req-actions">
       <button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض التفاصيل والطباعة</button>
+      ${r.status === 'rejected' ? `<button type="button" class="btn primary sm-btn" data-edit="${r.id}">تعديل وإعادة إرسال</button>` : ''}
     </div>
   </div>`;
 }
@@ -477,7 +508,7 @@ function statCard(label, num, tone) {
 function viewDash() {
   const c = { new: 0, lab_done: 0, inspected: 0, approved: 0, rejected: 0 };
   requests.forEach(r => { if (c[r.status] !== undefined) c[r.status]++; });
-  const t = { repatch: 0, excavation: 0 };
+  const t = { repatch: 0, excavation: 0, both: 0 };
   requests.forEach(r => { t[r.type] = (t[r.type] || 0) + 1; });
   const per = {};
   requests.forEach(r => {
@@ -509,6 +540,7 @@ function viewDash() {
     <div class="chips">
       <span class="chip">فحص مراحل إعادة الطبقات: <b>${t.repatch}</b></span>
       <span class="chip">الاستلام النهائي لتصاريح الحفر: <b>${t.excavation}</b></span>
+      <span class="chip">الاستمارتان معًا (طلبات مزدوجة): <b>${t.both}</b></span>
     </div>
   </section>
   <section class="card">
@@ -546,17 +578,11 @@ function viewAll() {
 /* ------------------------- ربط أحداث العرض --------------------------- */
 function bindView() {
   $$('#view [data-open]').forEach(b => b.onclick = () => openRequest(b.dataset.open));
+  $$('#view [data-edit]').forEach(b => b.onclick = () => openEditRequest(b.dataset.edit));
 
   if (session.role === 'contractor' && currentTab === 'new') {
     const form = $('#req-form');
-    if (form) {
-      form.innerHTML = formFields(($('input[name="req-type"]:checked') || {}).value || 'repatch');
-      $$('input[name="req-type"]').forEach(r => r.onchange = () => {
-        const t = $('input[name="req-type"]:checked').value;
-        form.innerHTML = formFields(t);
-      });
-      form.onsubmit = submitRequest;
-    }
+    if (form) form.onsubmit = submitRequest;
   }
 
   if (session.role === 'supervisor' && currentTab === 'all') {
@@ -646,27 +672,49 @@ function detailHtml(r) {
   const st = STATUS[r.status] || {};
   const d = r.data;
   const rows = pairs => pairs.filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('');
+  // التوافق مع الطلبات القديمة (بيانات مسطحة) والجديدة (الاستمارتان داخل repatch/excavation)
+  const rp = d.repatch || { layer: d.layer, execDate: d.execDate, materials: d.materials };
+  const ex = d.excavation || { length: d.length, width: d.width, finishDate: d.finishDate, restore: d.restore };
+  const showRound = r.status !== 'new';
   const basic = rows([
     ['اسم المقاول', esc(r.contractorName)],
-    ['نوع الطلب', TYPES[r.type]],
+    ['نوع الطلب', typeLabel(r)],
     ['رقم تصريح الحفر (بلدي)', esc(d.permitNo)],
     ['تاريخ التصريح', esc(d.permitDate)],
     ['الحي / المنطقة', esc(d.district)],
     ['اسم الشارع', esc(d.street)]
   ]);
-  const extra = r.type === 'repatch'
+  const oldExtra = r.type === 'repatch'
     ? rows([
-        ['المرحلة المطلوب فحصها', esc(d.layer)],
-        ['تاريخ تنفيذ الطبقة', esc(d.execDate)],
-        ['الخلطة / المواد', esc(d.materials)]
+        ['المرحلة المطلوب فحصها', esc(rp.layer)],
+        ['تاريخ تنفيذ الطبقة', esc(rp.execDate)],
+        ['الخلطة / المواد', esc(rp.materials)]
       ])
     : rows([
-        ['طول الحفر (م)', esc(d.length)],
-        ['عرض الحفر (م)', esc(d.width)],
-        ['تاريخ الانتهاء من الأعمال', esc(d.finishDate)],
-        ['إعادة الرصف والتنظيف', esc(d.restore)]
+        ['طول الحفر (م)', esc(ex.length)],
+        ['عرض الحفر (م)', esc(ex.width)],
+        ['تاريخ الانتهاء من الأعمال', esc(ex.finishDate)],
+        ['إعادة الرصف والتنظيف', esc(ex.restore)]
       ]);
-  const lab = d.lab ? `
+  const bothExtra = r.type === 'both' ? `
+    <div class="subcard">
+      <h4>الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</h4>
+      <div class="kv-grid">${rows([
+        ['المرحلة المطلوب فحصها', esc(rp.layer)],
+        ['تاريخ تنفيذ الطبقة', esc(rp.execDate)],
+        ['الخلطة / المواد', esc(rp.materials)]
+      ])}</div>
+    </div>
+    <div class="subcard">
+      <h4>الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</h4>
+      <div class="kv-grid">${rows([
+        ['طول الحفر (م)', esc(ex.length)],
+        ['عرض الحفر (م)', esc(ex.width)],
+        ['تاريخ الانتهاء من الأعمال', esc(ex.finishDate)],
+        ['إعادة الرصف والتنظيف', esc(ex.restore)]
+      ])}</div>
+    </div>` : '';
+  const lab = showRound && d.lab ? `
     <div class="subcard">
       <h4>نتائج الفحص المختبري</h4>
       <div class="kv-grid">${rows([
@@ -678,7 +726,7 @@ function detailHtml(r) {
         ['ملاحظات المختبر', esc(d.lab.notes)]
       ])}</div>
     </div>` : '';
-  const insp = d.inspection ? `
+  const insp = showRound && d.inspection ? `
     <div class="subcard">
       <h4>تقرير المتابعة الميدانية</h4>
       <div class="kv-grid">${rows([
@@ -688,7 +736,7 @@ function detailHtml(r) {
         ['الملاحظات الميدانية', esc(d.inspection.notes)]
       ])}</div>
     </div>` : '';
-  const dec = d.decision ? `
+  const dec = showRound && d.decision ? `
     <div class="subcard">
       <h4>قرار المشرف</h4>
       <div class="kv-grid">${rows([
@@ -711,7 +759,8 @@ function detailHtml(r) {
       <span class="badge ${st.cls}">${st.label}</span>
       <span class="muted">أُرسل في ${fmtDate(r.createdAt)}</span>
     </div>
-    <div class="kv-grid">${basic}${extra}</div>
+    <div class="kv-grid">${basic}${r.type === 'both' ? '' : oldExtra}</div>
+    ${bothExtra}
     ${d.notes ? `<div class="subcard"><h4>ملاحظات المقاول</h4><p>${esc(d.notes)}</p></div>` : ''}
     ${lab}${insp}${dec}
     <div class="subcard"><h4>مرفق تصريح الحفر (بلدي)</h4>${att}</div>
@@ -723,7 +772,7 @@ function detailHtml(r) {
 function openRequest(id) {
   const r = requests.find(x => x.id === id);
   if (!r) return;
-  $('#modal-title').textContent = 'تفاصيل الطلب — ' + TYPES[r.type];
+  $('#modal-title').textContent = 'تفاصيل الطلب — ' + typeLabel(r);
   $('#modal-body').innerHTML = detailHtml(r);
   $('#modal').classList.remove('hidden');
   $('#print-btn').onclick = () => buildPrint(r);
@@ -789,6 +838,95 @@ async function saveDecision(r, fd) {
   } catch (e) { toast('تعذر الحفظ: ' + e.message, false); }
 }
 
+/* ------------- تعديل الطلب المرفوض وإعادة إرساله (المقاول) ------------- */
+function openEditRequest(id) {
+  const r = requests.find(x => x.id === id);
+  if (!r) return;
+  $('#modal-title').textContent = 'تعديل الطلب وإعادة إرساله — ' + typeLabel(r);
+  $('#modal-body').innerHTML = editFormHtml(r);
+  $('#modal').classList.remove('hidden');
+  const ef = $('#edit-form');
+  if (ef) ef.onsubmit = e => submitEditRequest(e, id);
+}
+
+function editFormHtml(r) {
+  const d = r.data;
+  // التوافق مع الطلبات القديمة (بيانات مسطحة)
+  const rp = d.repatch || { layer: d.layer, execDate: d.execDate, materials: d.materials };
+  const ex = d.excavation || { length: d.length, width: d.width, finishDate: d.finishDate, restore: d.restore };
+  const selLayer = LAYERS.map(l => `<option${l === rp.layer ? ' selected' : ''}>${l}</option>`).join('');
+  const selRestore = RESTORES.map(x => `<option${x === ex.restore ? ' selected' : ''}>${x}</option>`).join('');
+  return `
+  ${d.decision && d.decision.decision === 'reject' ? `<p class="warn-note">سبب الرفض من المشرف: ${esc(d.decision.comment || 'غير مذكور')} — عدّل البيانات ثم أعد الإرسال، وسيبدأ الطلب دورة مراجعة جديدة.</p>` : ''}
+  <form id="edit-form" class="form-grid">
+    <div class="section-title full">بيانات تصريح الحفر (بلدي) — مشتركة بين الاستمارتين</div>
+    <div class="field"><label>رقم تصريح الحفر (بلدي) *</label><input name="permitNo" required value="${esc(d.permitNo || '')}"></div>
+    <div class="field"><label>تاريخ التصريح *</label><input name="permitDate" type="date" required value="${esc(d.permitDate || '')}"></div>
+    <div class="field"><label>الحي / المنطقة *</label><input name="district" required value="${esc(d.district || '')}"></div>
+    <div class="field"><label>اسم الشارع *</label><input name="street" required value="${esc(d.street || '')}"></div>
+    <div class="section-title full">الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</div>
+    <div class="field"><label>المرحلة المطلوب فحصها *</label>
+      <select name="rp_layer" required>
+        <option value="">اختر المرحلة…</option>
+        ${selLayer}
+      </select></div>
+    <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date" value="${esc(rp.execDate || '')}"></div>
+    <div class="field full"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" value="${esc(rp.materials || '')}"></div>
+    <div class="section-title full">الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</div>
+    <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required value="${esc(ex.length || '')}"></div>
+    <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required value="${esc(ex.width || '')}"></div>
+    <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required value="${esc(ex.finishDate || '')}"></div>
+    <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
+      <select name="ex_restore" required>
+        <option value="">اختر…</option>
+        ${selRestore}
+      </select></div>
+    <div class="field full"><label>ملاحظات المقاول</label><textarea name="notes" rows="3">${esc(d.notes || '')}</textarea></div>
+    <div class="field full"><label>استبدال مرفق التصريح (اختياري — اتركه فارغًا للإبقاء على المرفق الحالي)</label><input name="attachment" type="file" accept="image/*,.pdf" class="file-input"></div>
+    <div class="form-actions full"><button class="btn primary" type="submit">حفظ التعديلات وإعادة إرسال الطلب</button></div>
+  </form>`;
+}
+
+async function submitEditRequest(e, id) {
+  e.preventDefault();
+  const form = e.target;
+  const r = requests.find(x => x.id === id);
+  if (!r) return;
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true; btn.textContent = 'جارِ الحفظ وإعادة الإرسال…';
+  try {
+    const file = form.attachment.files[0];
+    let att = null;
+    if (file && file.size) att = await Store.uploadAttachment(file);
+    const fd = new FormData(form);
+    const g = k => { const v = fd.get(k); return v ? String(v) : ''; };
+    const data = { ...r.data };
+    data.permitNo = g('permitNo'); data.permitDate = g('permitDate');
+    data.district = g('district'); data.street = g('street');
+    data.repatch = { layer: g('rp_layer'), execDate: g('rp_execDate'), materials: g('rp_materials') };
+    data.excavation = { length: g('ex_length'), width: g('ex_width'), finishDate: g('ex_finishDate'), restore: g('ex_restore') };
+    data.notes = g('notes');
+    if (att && att.dataUrl) data.attachmentData = att.dataUrl;
+    data.history = [...(r.data.history || []), {
+      at: nowISO(), by: session.name,
+      action: 'تعديل الطلب وإعادة إرساله من المقاول بعد الرفض',
+      note: ''
+    }];
+    const patch = { status: 'new', data: JSON.stringify(data) };
+    if (att) {
+      patch.attachmentId = att.id && att.id !== 'local' ? att.id : '';
+      patch.attachmentName = att.name || '';
+    }
+    await Store.updateRequest(id, patch);
+    $('#modal').classList.add('hidden');
+    toast('تم حفظ التعديلات وإعادة إرسال الطلب — بدأ دورة مراجعة جديدة');
+    renderView();
+  } catch (err) {
+    toast('تعذر حفظ التعديلات: ' + (err.message || ''), false);
+    btn.disabled = false; btn.textContent = 'حفظ التعديلات وإعادة إرسال الطلب';
+  }
+}
+
 /* ----------------------------- الطباعة ------------------------------- */
 function buildPrint(r) {
   const d = r.data;
@@ -805,16 +943,25 @@ function buildPrint(r) {
   const decRows = d.decision ? `
     <tr><th>قرار المشرف</th><td><b>${d.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</b></td><th>المشرف</th><td>${esc(d.decision.by)}</td></tr>
     <tr><th>تعليق المشرف</th><td colspan="3">${esc(d.decision.comment)}</td></tr>` : '';
-  const typeRows = r.type === 'repatch' ? `
-    <tr><th>المرحلة المطلوب فحصها</th><td>${esc(d.layer)}</td><th>تاريخ تنفيذ الطبقة</th><td>${esc(d.execDate)}</td></tr>
-    <tr><th>الخلطة / المواد</th><td colspan="3">${esc(d.materials)}</td></tr>` : `
-    <tr><th>طول الحفر</th><td>${esc(d.length)} م</td><th>عرض الحفر</th><td>${esc(d.width)} م</td></tr>
-    <tr><th>تاريخ الانتهاء من الأعمال</th><td>${esc(d.finishDate)}</td><th>إعادة الرصف والتنظيف</th><td>${esc(d.restore)}</td></tr>`;
+  const rp = d.repatch || { layer: d.layer, execDate: d.execDate, materials: d.materials };
+  const ex = d.excavation || { length: d.length, width: d.width, finishDate: d.finishDate, restore: d.restore };
+  const typeRows = r.type === 'both' ? `
+    <tr><th colspan="4" class="print-sec">الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</th></tr>
+    <tr><th>المرحلة المطلوب فحصها</th><td>${esc(rp.layer)}</td><th>تاريخ تنفيذ الطبقة</th><td>${esc(rp.execDate)}</td></tr>
+    <tr><th>الخلطة / المواد</th><td colspan="3">${esc(rp.materials)}</td></tr>
+    <tr><th colspan="4" class="print-sec">الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</th></tr>
+    <tr><th>طول الحفر</th><td>${esc(ex.length)} م</td><th>عرض الحفر</th><td>${esc(ex.width)} م</td></tr>
+    <tr><th>تاريخ الانتهاء من الأعمال</th><td>${esc(ex.finishDate)}</td><th>إعادة الرصف والتنظيف</th><td>${esc(ex.restore)}</td></tr>`
+    : (r.type === 'repatch' ? `
+    <tr><th>المرحلة المطلوب فحصها</th><td>${esc(rp.layer)}</td><th>تاريخ تنفيذ الطبقة</th><td>${esc(rp.execDate)}</td></tr>
+    <tr><th>الخلطة / المواد</th><td colspan="3">${esc(rp.materials)}</td></tr>` : `
+    <tr><th>طول الحفر</th><td>${esc(ex.length)} م</td><th>عرض الحفر</th><td>${esc(ex.width)} م</td></tr>
+    <tr><th>تاريخ الانتهاء من الأعمال</th><td>${esc(ex.finishDate)}</td><th>إعادة الرصف والتنظيف</th><td>${esc(ex.restore)}</td></tr>`);
   $('#print-area').innerHTML = `
   <div class="print-doc">
     <div class="print-head">
       <div class="print-logo"></div>
-      <div><h2>منصة وصل</h2><h3>${TYPES[r.type]}</h3></div>
+      <div><h2>منصة وصل</h2><h3>${typeLabel(r)}</h3></div>
     </div>
     <table class="print-tbl">
       <tr><th>اسم المقاول</th><td>${esc(r.contractorName)}</td><th>رقم المقاول</th><td>${esc(r.contractorNo)}</td></tr>
