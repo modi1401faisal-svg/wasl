@@ -16,6 +16,14 @@
 
 'use strict';
 
+/* بصمات كلمات المرور للوضع المحلي التجريبي فقط (SHA-256) —
+   لا تُخزن أي كلمة مرور صريحة في هذا الملف إطلاقاً، والحسابات الفعلية
+   تُتحقق منها من قاعدة بيانات Appwrite دون عرضها في أي مكان بالواجهة */
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '')));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 /* ------------------------------ الإعدادات ---------------------------- */
 const CONFIG = {
   endpoint: 'https://cloud.appwrite.io/v1',
@@ -143,21 +151,23 @@ try {
 } catch (e) { console.warn('تعذر تهيئة Appwrite — سيتم استخدام الوضع المحلي', e); MODE = 'local'; }
 
 /* --------------------- الوضع المحلي (تجريبي) ------------------------- */
-const LS = { users: 'wasl_users_v1', requests: 'wasl_requests_v1', session: 'wasl_session_v1' };
+const LS = { users: 'wasl_users_v2', requests: 'wasl_requests_v1', session: 'wasl_session_v1' };
 const readLS  = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null || v === undefined ? d : v; } catch { return d; } };
 const writeLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
 function seedLocal() {
   if (!readLS(LS.users, null)) {
+    /* الوضع المحلي التجريبي فقط: كلمات المرور محفوظة كبصمة SHA-256 (وليس نصاً صريحاً)
+       والحسابات الفعلية في وضع السحابة تبقى في Appwrite كما هي دون أي تغيير */
     const users = [
-      { $id: 'u-supervisor', name: 'المشرف',  password: 'admin123', role: 'supervisor', contractorNo: '' },
-      { $id: 'u-lab',        name: 'المختبر', password: 'lab123',   role: 'lab',        contractorNo: '' },
-      { $id: 'u-insp',       name: 'المراقب', password: 'insp123',  role: 'inspector',  contractorNo: '' },
-      { $id: 'u-rcv',        name: 'المستلم', password: 'rcv123',   role: 'receiver',   contractorNo: '' },
-      { $id: 'u-mgr',        name: 'مدير المشروع', password: 'mgr123', role: 'manager', contractorNo: '' }
+      { $id: 'u-supervisor', name: 'المشرف',  passHash: '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9', role: 'supervisor', contractorNo: '' },
+      { $id: 'u-lab',        name: 'المختبر', passHash: '3705b578e8fcb1b82a94ad917881ec248bbd4111645e91aed3c19af12d82116f', role: 'lab',        contractorNo: '' },
+      { $id: 'u-insp',       name: 'المراقب', passHash: '2bc889f051d5ebe9768b322aa806c1a17ba00f253ec4c1515d51ef99fa386aa0', role: 'inspector',  contractorNo: '' },
+      { $id: 'u-rcv',        name: 'المستلم', passHash: '655170c5b3d0be7a3fbc94bee03e7827a97bd8c79fc18f680c769f93835176db', role: 'receiver',   contractorNo: '' },
+      { $id: 'u-mgr',        name: 'مدير المشروع', passHash: '49a0ac18e26df0b0724f5ac5837e436b336527485fc0a388f578913d6ee70e67', role: 'manager', contractorNo: '' }
     ];
     for (let i = 1; i <= 17; i++) {
-      users.push({ $id: 'u-c' + i, name: 'مقاول ' + i, password: '123456', role: 'contractor', contractorNo: String(i) });
+      users.push({ $id: 'u-c' + i, name: 'مقاول ' + i, passHash: '8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92', role: 'contractor', contractorNo: String(i) });
     }
     writeLS(LS.users, users);
   }
@@ -253,23 +263,14 @@ const Store = {
       .replace(/\s+/g, ' ').trim();
   },
   _squash(s) { return this._norm(s).replace(/\s+/g, ''); },
-  // قائمة المستخدمين: من السحابة (وضع التطبيق) أو من الذاكرة المحلية
-  async allUsers() {
-    if (MODE === 'appwrite') {
-      const res = aw.api === 'rows'
-        ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: [aw.Q.limit(100)] })
-        : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, [aw.Q.limit(100)]);
-      return res.rows || res.documents || [];
-    }
-    return readLS(LS.users, []);
-  },
+  /* التحقق من الحساب عبر قاعدة بيانات Appwrite بمطابقة مباشرة فقط:
+     لا تُجلب قائمة المستخدمين ولا كلمات المرور إلى المتصفح إطلاقاً،
+     ولا تُعرض أسماء الحسابات في أي مكان بالواجهة */
   async login(name, password) {
     const norm = s => this._norm(s);
     const squash = s => this._squash(s);
-    const nn = norm(name), np = norm(password);
-    const sq = squash(name), sqp = squash(password);
+    const np = norm(password), sqp = squash(password);
     if (MODE === 'appwrite') {
-      // المحاولة الأولى: مطابقة مباشرة بالضبط (أسرع مسار)
       const q = [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', String(password || '')), aw.Q.limit(1)];
       try {
         const res = aw.api === 'rows'
@@ -277,21 +278,18 @@ const Store = {
           : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
         const hit = (res.rows || res.documents || [])[0];
         if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
-      } catch (e) { /* نكمل إلى المطابقة المتسامحة */ }
+      } catch (e) {
+        throw new Error('تعذر الاتصال بخدمة الحسابات — تحقق من إعدادات Appwrite والاتصال بالإنترنت');
+      }
+      throw new Error('الاسم أو كلمة المرور غير صحيحة');
     }
-    // المطابقة المتسامحة على قائمة المستخدمين كاملة
-    let users = [];
-    let cloudFailed = false;
-    try { users = await this.allUsers(); } catch (e) { cloudFailed = true; }
+    // الوضع المحلي (تجريبي): كلمات المرور محفوظة كبصمة SHA-256 في متصفحك فقط
+    const users = readLS(LS.users, []);
+    const h = await sha256Hex(String(password || ''));
     const u = users.find(x =>
-      (norm(x.name) === nn && norm(x.password) === np) ||
-      (squash(x.name) === sq && squash(x.password) === sqp));
-    if (!u) {
-      const names = users.map(x => x.name).filter(Boolean).join('، ');
-      throw new Error('الاسم أو كلمة المرور غير صحيحة'
-        + (names ? ' — الأسماء المتاحة: ' + names
-                 : (cloudFailed ? ' — تعذّر قراءة الحسابات من السحابة، تحقق من الاتصال' : ' — لا توجد حسابات مسجلة')));
-    }
+      (x.passHash && x.passHash === h) ||
+      (!x.passHash && x.password && (norm(x.password) === np || squash(x.password) === sqp)));
+    if (!u) throw new Error('الاسم أو كلمة المرور غير صحيحة');
     return { id: u.$id, name: u.name, role: u.role, contractorNo: u.contractorNo || '' };
   },
 
@@ -502,25 +500,8 @@ function bindLogin() {
       el.setAttribute('spellcheck', 'false');
     }
   });
-  if (MODE === 'local') {
-    $('#demo-hint').classList.remove('hidden');
-    $('#demo-hint').innerHTML = '<b>حسابات التجربة (الوضع المحلي):</b><br>' +
-      'المشرف / admin123 &nbsp;•&nbsp; المختبر / lab123 &nbsp;•&nbsp; المراقب / insp123 &nbsp;•&nbsp; مقاول 1 / 123456';
-  } else {
-    // وضع السحابة: جلب الحسابات الفعلية وعرضها لتسهيل الدخول
-    const hint = $('#demo-hint');
-    hint.classList.remove('hidden');
-    hint.innerHTML = '<b>جارِ تحميل الحسابات…</b>';
-    Store.allUsers().then(rows => {
-      const list = rows.filter(r => r.name);
-      hint.innerHTML = list.length
-        ? '<b>الحسابات المسجلة في النظام (الاسم / كلمة المرور):</b><br>' +
-          list.map(r => (r.name || '') + ' / ' + (r.password || '')).join(' &nbsp;•&nbsp; ')
-        : '<b>تنبيه: لا توجد حسابات في السحابة — أخبر الدعم لإضافتها.</b>';
-    }).catch(() => {
-      hint.innerHTML = '<b>تعذر قراءة الحسابات من السحابة — تحقق من الاتصال بالإنترنت.</b>';
-    });
-  }
+  /* الأمان: لا تُعرض أي حسابات أو كلمات مرور على شاشة الدخول إطلاقاً —
+     التحقق يتم عبر قاعدة بيانات Appwrite فقط (مطابقة مباشرة دون جلب قائمة المستخدمين) */
   $('#login-form').addEventListener('submit', async e => {
     e.preventDefault();
     const name = $('#login-name').value.trim();
@@ -808,6 +789,9 @@ function collectOfficial(fd) {
       licenseNo: g('fa_licenseNo'), stageNo: g('fa_stageNo'), workEntity: g('fa_workEntity'),
       serviceType: g('fa_serviceType'), totalLength: g('fa_totalLength'),
       nature: cb('fa_nature'),
+      /* علامات اختيار عناوين الأقسام (1/ فحص عينة — 2/ فحص درجة الدك للموقع):
+         تُحفظ مع الطلب حتى لا تُفقد أي علامة تحديد عند الانتقال أو الطباعة */
+      sec1: !!fd.get('fa_sec1'), sec2: !!fd.get('fa_sec2'),
       samples: OFF.samples.map(([id, label]) => row('fa_sample', id, label)),
       compaction: OFF.compaction.map(([id, label]) => row('fa_dk', id, label)),
       receipts: OFF.receipts.map(([id, label]) => row('fa_rc', id, label)),
@@ -1901,32 +1885,118 @@ async function submitEditRequest(e, id) {
    أو تداخل أو تغيير محاذاة. النسخة النهائية تُحفظ في أرشيف الطلب بعد
    اكتمال التوقيعات والقرار وترتبط برقم الطلب ورقم تصريح الحفر.
    ===================================================================== */
+/* تحويل أي صورة برابط خارجي إلى Base64 قبل رسم PDF
+   (شعارات الاستمارتين والتواقيع المعتمدة مدمجة أصلاً Base64 —
+    وفي وضع السحابة يكون رابط التوقيع من حاوية Appwrite فيُجلب ويُدمج
+    حتى لا تختفي التواقيع أو الشعارات من ملف PDF) */
+async function imgToDataUrl(src) {
+  if (!src || src.startsWith('data:')) return src;
+  try {
+    const resp = await fetch(src, { mode: 'cors' });
+    if (!resp.ok) return src;
+    const blob = await resp.blob();
+    return await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('read fail'));
+      fr.readAsDataURL(blob);
+    });
+  } catch (e) { return src; }
+}
+
+async function inlineHolderImages(holder) {
+  for (const im of [...holder.querySelectorAll('img')]) {
+    const src = im.getAttribute('src') || '';
+    if (!src.startsWith('data:')) {
+      const d = await imgToDataUrl(src);
+      if (d && d !== src) im.setAttribute('src', d);
+    }
+  }
+}
+
+/* =====================================================================
+   تجهيز نسخة الطباعة من الاستمارتين — جوهر إصلاح خروج PDF فارغاً
+   ---------------------------------------------------------------------
+   مكتبات رسم PDF لا تطبع قيم الحقول (input/textarea/checkbox) المعبأة،
+   لذلك كانت الاستمارتان تخرجان فارغتين من البيانات والتواقيع.
+   الحل: تُستبدل كل خانة معبأة بنص ثابت في نفس موضعها وبنفس شكل خانتها
+   (خط منقّط مثل النموذج الورقي) وعلامات الاختيار بمربعات معلمة،
+   دون أي تغيير في تصميم الاستمارتين أو مواضع النصوص.
+   ===================================================================== */
+function preparePrintHolder(holder) {
+  const spanFor = el => {
+    const s = document.createElement('span');
+    const val = String(el.value || '').trim();
+    s.className = 'pv'
+      + (el.classList.contains('off-sm') ? ' pv-sm' : '')
+      + (el.classList.contains('off-xs') ? ' pv-xs' : '');
+    if (val) s.textContent = val; else s.innerHTML = '&nbsp;';
+    return s;
+  };
+  [...holder.querySelectorAll('input')].forEach(el => {
+    if (el.type === 'checkbox') {
+      const s = document.createElement('span');
+      s.className = 'pv-chk' + (el.checked ? ' on' : '');
+      el.replaceWith(s);
+    } else {
+      el.replaceWith(spanFor(el));
+    }
+  });
+  [...holder.querySelectorAll('textarea')].forEach(el => {
+    const d = document.createElement('div');
+    d.className = 'pv-block';
+    const val = String(el.value || '');
+    if (val.trim()) d.textContent = val; else d.innerHTML = '&nbsp;';
+    el.replaceWith(d);
+  });
+  // أي لوحات رسم أو أزرار متبقية لا معنى لها في PDF
+  [...holder.querySelectorAll('canvas, button')].forEach(el => el.remove());
+}
+
 async function exportRequestPdf(r) {
-  if (!(window.html2canvas && window.jspdf)) throw new Error('مكتبات PDF غير محمّلة — تحقق من الاتصال وأعد المحاولة');
+  if (!(window.htmlToImage && window.jspdf)) throw new Error('مكتبات PDF غير محمّلة — تحقق من الاتصال وأعد المحاولة');
+  /* آخر نسخة محفوظة من الطلب: PDF يُبنى من بيانات الطلب الفعلية (بيانات المقاول
+     + أسماء المسؤولين وتوقيعاتهم وتواريخهم + علامات الاختيار + نتيجة الاعتماد)
+     وليس من قالب فارغ — ولا تُفقد أي بيانات عند التنقل بين صفحات التطبيق */
+  r = freshReq(r);
   const holder = document.createElement('div');
-  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#ffffff';
+  holder.className = 'forms-as-sent pdf-holder';
+  holder.style.cssText = 'position:fixed;top:0;width:794px;background:#ffffff;z-index:-1;pointer-events:none';
+  holder.style.insetInlineStart = '-10000px';
   const opts = (r.data && r.data.decision) ? { stamp: decisionStampHtml(r.data.decision) } : {};
   holder.innerHTML = `<div class="pdf-doc">${officialFormA(r.data.formA, opts)}${officialFormB(r.data.formB, opts)}</div>`;
   document.body.appendChild(holder);
   try {
+    // انتظار اكتمال تحميل الخط العربي (Tajawal) قبل الرسم — منع تشوه أو تمدد الحروف
+    if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch (e) {} }
+    await inlineHolderImages(holder);
+    preparePrintHolder(holder);
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     const SCALE = 2, PAGE_W = 794, PAGE_H = 1123; // مقاس A4 (210×297مم بدقة 96dpi)
+    const MM_PER_PX = 210 / PAGE_W; // 794px = 210mm
     let first = true;
     for (const el of [...holder.querySelectorAll('.official-form')]) {
-      const canvas = await html2canvas(el, { scale: SCALE, backgroundColor: '#ffffff', useCORS: true, logging: false, windowWidth: PAGE_W });
+      // رسم الاستمارة كما هي بمحرك المتصفح نفسه (foreignObject): تشكيل عربي سليم
+      // واتصال حروف صحيح وترتيب كلمات دقيق — دون عكس النصوص أو تمددها
+      const dataUrl = await htmlToImage.toPng(el, { pixelRatio: SCALE, backgroundColor: '#ffffff', width: PAGE_W, cacheBust: false });
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('تعذر معالجة صورة الاستمارة')); img.src = dataUrl; });
       const sliceH = PAGE_H * SCALE;
-      const pages = Math.max(1, Math.ceil(canvas.height / sliceH));
+      const pages = Math.max(1, Math.ceil(img.height / sliceH));
       for (let p = 0; p < pages; p++) {
-        const h = Math.min(sliceH, canvas.height - p * sliceH);
+        const h = Math.min(sliceH, img.height - p * sliceH);
         const slice = document.createElement('canvas');
-        slice.width = canvas.width; slice.height = h;
+        slice.width = img.width; slice.height = h;
         const sctx = slice.getContext('2d');
         sctx.fillStyle = '#ffffff'; sctx.fillRect(0, 0, slice.width, slice.height);
-        sctx.drawImage(canvas, 0, p * sliceH, canvas.width, h, 0, 0, canvas.width, h);
+        sctx.drawImage(img, 0, p * sliceH, img.width, h, 0, 0, img.width, h);
         if (!first) pdf.addPage();
         first = false;
-        pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+        /* الارتفاع بمقياس نسبي (وليس 297مم إجبارية) — الصفحة الأخيرة الناقصة
+           تبقى بأبعادها الحقيقية فلا يحدث تمدد أو تشوه للنصوص والخانات */
+        const hMm = (h / SCALE) * MM_PER_PX;
+        pdf.addImage(slice, 'PNG', 0, 0, 210, hMm, undefined, 'FAST');
       }
     }
     return pdf;
@@ -1959,7 +2029,8 @@ async function downloadRequestPdf(r, final) {
   }
   const pdf = await exportRequestPdf(r);
   const blob = pdf.output('blob');
-  if (final) { try { await generateAndStorePdf(r); } catch (e) { console.warn('تعذر حفظ النسخة النهائية في الأرشيف', e); } }
+  // النسخة النهائية تُحفظ في الأرشيف مرة واحدة بعد الاعتماد (وليس عند كل تنزيل)
+  if (final && !(r.data && r.data.pdfFileId)) { try { await generateAndStorePdf(r); } catch (e) { console.warn('تعذر حفظ النسخة النهائية في الأرشيف', e); } }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = pdfFileName(r);
