@@ -101,7 +101,7 @@ function toast(msg, ok = true) {
 
 const STATUS = {
   new:       { label: 'جديد', cls: 'st-new' },
-  lab_done:  { label: 'قيد المراجعة — بانتظار المعاينة', cls: 'st-lab' },
+  lab_done:  { label: 'قيد المراجعة', cls: 'st-lab' },
   inspected: { label: 'قيد المراجعة — بانتظار الاعتماد', cls: 'st-insp' },
   approved:  { label: 'موافق عليه', cls: 'st-ok' },
   rejected:  { label: 'مرفوض', cls: 'st-no' }
@@ -114,17 +114,19 @@ const TYPES = {
 const typeLabel = r => r.type === 'both'
   ? 'فحص مرحلة إعادة طبقات الطريق + الاستلام النهائي لتصريح الحفر'
   : (TYPES[r.type] || '');
-const ROLES = { contractor: 'مقاول', lab: 'المختبر', inspector: 'مراقب ميداني', supervisor: 'المشرف', manager: 'مدير المشروع' };
-/* من يحوز صلاحية كل مجموعة من حقول الاستلام والتوقيع (تُطبق في الواجهة وفي طبقة الحفظ):
-   المشرف: كل الحقول + القرار | المراقب: اسم/توقيع المراقب والمستلم والتواريخ | مدير المشروع: اسم/توقيعه فقط */
+const ROLES = { contractor: 'مقاول', lab: 'المختبر', inspector: 'مراقب ميداني', receiver: 'مستلم', supervisor: 'المشرف', manager: 'مدير المشروع' };
+/* صلاحية كل مسؤول = خاناته الأصلية داخل الاستمارتين فقط (حسابه مرتبط بدوره):
+   المراقب: مربع مهندس المشروع (اسمه وتوقيعه) | المستلم: مربع المستلم وخانات الاستلام بالجداول
+   مدير المشروع: مربع مدير المشروع (اسمه وتوقيعه وتاريخه) + قرار الاعتماد/الرفض | المشرف: إشراف عام */
 const CAN = {
-  inspectorFields: r => r === 'supervisor' || r === 'inspector',
-  receiverFields:  r => r === 'supervisor' || r === 'inspector',
-  managerFields:   r => r === 'supervisor' || r === 'manager',
-  signDates:       r => r === 'supervisor' || r === 'inspector' || r === 'manager',
-  rowTrio:         r => r === 'supervisor' || r === 'inspector',
-  decision:        r => r === 'supervisor'
+  engineerFields: r => r === 'supervisor' || r === 'inspector',
+  receiverFields: r => r === 'supervisor' || r === 'receiver',
+  managerFields:  r => r === 'supervisor' || r === 'manager',
+  rowTrio:        r => r === 'supervisor' || r === 'receiver',
+  decision:       r => r === 'supervisor' || r === 'manager'
 };
+const ROLE_OWNER = { engineer: 'inspector', receiver: 'receiver', manager: 'manager' };
+const ROLE_LIST  = { engineer: NAMES.inspectors, receiver: NAMES.receivers, manager: NAMES.projectManagers };
 
 /* ------------------------------ Appwrite ----------------------------- */
 let MODE = 'local';
@@ -151,6 +153,7 @@ function seedLocal() {
       { $id: 'u-supervisor', name: 'المشرف',  password: 'admin123', role: 'supervisor', contractorNo: '' },
       { $id: 'u-lab',        name: 'المختبر', password: 'lab123',   role: 'lab',        contractorNo: '' },
       { $id: 'u-insp',       name: 'المراقب', password: 'insp123',  role: 'inspector',  contractorNo: '' },
+      { $id: 'u-rcv',        name: 'المستلم', password: 'rcv123',   role: 'receiver',   contractorNo: '' },
       { $id: 'u-mgr',        name: 'مدير المشروع', password: 'mgr123', role: 'manager', contractorNo: '' }
     ];
     for (let i = 1; i <= 17; i++) {
@@ -338,20 +341,28 @@ const Store = {
         if (mem) { oldData = mem.data; oldRow = mem; }
       }
       if (!oldData) throw new Error('تعذر التحقق من التوقيعات المحفوظة في قاعدة البيانات — تأكد من الاتصال ثم أعد المحاولة');
+      // _keepStatus: حفظ داخلي لا يغير دورة الطلب (مثل ربط نسخة PDF النهائية بالأرشيف)
+      const keepStatus = !!patch._keepStatus;
       let safeData;
       try {
         safeData = stripSignData(JSON.parse(patch.data));
         mergeSignData(safeData, extractSignData(oldData));
-        delete safeData.decision; delete safeData.lab; delete safeData.inspection;
+        if (keepStatus) {
+          // حقول الجهات الرسمية (القرار/المختبر/المعاينة) تُعاد من قاعدة البيانات دائمًا
+          ['decision', 'lab', 'inspection'].forEach(k => { if (oldData[k] !== undefined) safeData[k] = oldData[k]; });
+        } else {
+          delete safeData.decision; delete safeData.lab; delete safeData.inspection;
+        }
       } catch (e) { throw new Error('تعذر تجهيز التعديل — أعد المحاولة'); }
       patch = {
         ...patch,
         data: JSON.stringify(safeData),
-        status: 'new',
+        status: keepStatus ? oldRow.status : 'new',
         contractorName: oldRow.contractorName,
         contractorNo: oldRow.contractorNo,
         type: oldRow.type
       };
+      delete patch._keepStatus;
     }
     if (MODE === 'appwrite') {
       const res = aw.api === 'rows'
@@ -423,6 +434,7 @@ const TABS = {
   contractor: [ { id: 'new',   label: 'طلب جديد' }, { id: 'myreq', label: 'طلباتي وسجل الحالات' } ],
   lab:        [ { id: 'lab',   label: 'طلبات الفحص المختبري' } ],
   inspector:  [ { id: 'inspect', label: 'المعاينة الميدانية' }, { id: 'all', label: 'صفحة المشرفين والمراقبين ومدير المشروع' } ],
+  receiver:   [ { id: 'all', label: 'صفحة المشرفين والمراقبين ومدير المشروع' } ],
   manager:    [ { id: 'all', label: 'صفحة المشرفين والمراقبين ومدير المشروع' } ],
   supervisor: [ { id: 'all', label: 'صفحة المشرفين والمراقبين ومدير المشروع' }, { id: 'archive', label: 'أرشيف الاستمارات والطلبات' } ]
 };
@@ -455,8 +467,8 @@ async function renderView() {
     v.innerHTML = (currentTab === 'all')
       ? viewAll()
       : viewQueue('إضافة تقرير المعاينة', 'lab_done', 'تابع الطلبات ميدانياً بعد اكتمال الفحص المختبري');
-  } else if (session.role === 'manager') {
-    // مدير المشروع: نفس صفحة المشرفين — بصلاحية اسم مدير المشروع وتوقيعه فقط
+  } else if (session.role === 'manager' || session.role === 'receiver') {
+    // مدير المشروع والمستلم: نفس صفحة المشرفين — بصلاحية خانات كل منهما داخل مربعاته الأصلية
     v.innerHTML = viewAll();
   } else if (session.role === 'supervisor') {
     v.innerHTML = (currentTab === 'archive') ? viewArchive() : viewAll();
@@ -573,66 +585,118 @@ const LOGO_AMANA_DATA = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wCE
 const LOGO_OFFICE_DATA = "data:image/jpeg;base64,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";
 
 
-/* قوائم الأسماء المنسدلة بالاستمارتين (المراقب / مدير المشروع / المستلم) —
-   تُضاف الأسماء والتواقيع من صفحة المشرف فقط، وصفحة المقاول مجرد شكل مقفل */
-function offSignsShape(s) {
-  s = s || {};
-  return `
-  <div class="off-signs">
-    <div class="off-signs-title">التوقيعات والاعتماد — تُضاف الأسماء والتواقيع من صفحة المشرف فقط</div>
-    <div class="off-sign-grid">
-      <div><span class="off-label">اسم المراقب:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.inspectors, 'يُضاف من صفحة المشرف', s.inspectorName)}</select></div>
-      <div><span class="off-label">توقيع المراقب:</span>${s.inspectorSigUrl ? `<img class="sig-img-inline" src="${esc(s.inspectorSigUrl)}" alt="توقيع المراقب">` : '<span class="eng-pending">—</span>'}</div>
-      <div><span class="off-label">اسم مدير المشروع:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.projectManagers, 'يُضاف من صفحة المشرف', s.managerName)}</select></div>
-      <div><span class="off-label">توقيع مدير المشروع:</span>${s.managerSigUrl ? `<img class="sig-img-inline" src="${esc(s.managerSigUrl)}" alt="توقيع مدير المشروع">` : '<span class="eng-pending">—</span>'}</div>
-      <div><span class="off-label">اسم المستلم:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.receivers, 'يُضاف من صفحة المشرف', s.receiverName)}</select></div>
-      <div><span class="off-label">توقيع المستلم:</span>${s.receiverSigUrl ? `<img class="sig-img-inline" src="${esc(s.receiverSigUrl)}" alt="توقيع المستلم">` : '<span class="eng-pending">—</span>'}</div>
-      <div><span class="off-label">تاريخ التوقيع:</span><b>${s.receiverDate ? esc(s.receiverDate) : '—'}</b></div>
-    </div>
-  </div>`;
+/* =====================================================================
+   مربعات الجهات الرسمية داخل الاستمارتين — في مواضعها الأصلية داخل النموذج
+   ---------------------------------------------------------------------
+   مربع مهندس المشروع : يوقّع فيه المراقب المعتمد (اسمه وتوقيعه وتاريخه)
+   مربع المستلم       : يوقّع فيه المستلم (اسمه وتوقيعه وتاريخ الاستلام)
+   مربع مدير المشروع  : يوقّع فيه مدير المشروع (اسمه وتوقيعه وتاريخه)
+   المربعات بنفس تصميم النموذج الورقي الأصلي وفي مكانه داخل الاستمارة،
+   وتُفتح خانات كل مربع لصاحب الصلاحية فقط (حسابه مرتبط بدوره)، والمقاول
+   لا يستطيع تعبئتها أو تعديلها (وفيه أيضًا خانات الاستلام داخل الجداول).
+   ===================================================================== */
+
+/* توحيد قراءة بيانات التوقيعات (الصيغة الحالية والصيغ القديمة) */
+function signsOf(f) {
+  const s = (f && f.signs) || {};
+  const eng = (f && f.engineer) || {};
+  return {
+    engineerName:   s.engineerName   || s.inspectorName || eng.name   || '',
+    engineerSigUrl: s.engineerSigUrl || s.inspectorSigUrl || eng.sigUrl || '',
+    engineerDate:   s.engineerDate   || eng.date || '',
+    receiverName:   s.receiverName   || s.name   || '',
+    receiverSigUrl: s.receiverSigUrl || s.sigUrl || '',
+    receiverDate:   s.receiverDate   || s.date   || '',
+    managerName:    s.managerName    || '',
+    managerSigUrl:  s.managerSigUrl  || '',
+    managerDate:    s.managerDate    || ''
+  };
 }
 
-const offEngineerBox = eng => {
-  const has = !!(eng && eng.name);
+/* نتيجة الاعتماد تظهر داخل كل استمارة (قرار على الطلب نفسه — دون إنشاء استمارة جديدة) */
+const decisionStampHtml = dec => `
+  <div class="decision-stamp in-form ${dec.decision === 'approve' ? 'st-ok' : 'st-no'}">
+    نتيجة الاعتماد: <b>${dec.decision === 'approve' ? 'موافق عليه' : 'مرفوض'}</b> — بواسطة ${esc(dec.by || '')}${dec.byRole ? ' (' + esc(ROLES[dec.byRole] || dec.byRole) + ')' : ''} — ${fmtDate(dec.at)}${dec.comment ? ' — ' + esc(dec.comment) : ''}
+  </div>`;
+
+/* موضع التوقيع الإلكتروني داخل المربع الأصلي:
+   توقيع معتمد محفوظ → صورته | صلاحية المربع لصاحبه → لوحة رسم داخل المربع نفسه */
+function sigSpotHtml(kind, url, canSign) {
+  if (url) return `<img class="sig-img-inline" src="${esc(url)}" alt="التوقيع المعتمد">`;
+  if (canSign) return `
+    <span class="sig-spot" data-spot="${kind}">
+      <canvas class="sig-pad-sm" data-kind="${kind}" width="300" height="90"></canvas>
+      <button type="button" class="btn ghost sm-btn sig-clear" data-kind="${kind}">مسح التوقيع</button>
+    </span>
+    <span class="eng-pending">ارسم توقيعك داخل مربعه الأصلي ثم اضغط زر الحفظ بالأسفل</span>`;
+  return '<span class="eng-pending">—</span>';
+}
+
+/* اسم المسؤول داخل مربعه: صاحب الدور يظهر باسم حسابه مقفلاً (لا يمكن التوقيع باسم غيره) */
+function officialNameInput(kind, pfx, saved, canSign) {
+  const isOwner = canSign && session.role === ROLE_OWNER[kind];
+  const val = saved || (isOwner ? session.name : '');
+  const supEdit = canSign && session.role === 'supervisor';
+  const lock = supEdit ? '' : 'disabled';
+  const cls = supEdit ? ' off-open' : '';
+  const title = isOwner ? 'اسمك من حساب دخولك — لا يمكن التوقيع باسم مسؤول آخر' : 'صلاحية التعبئة للمسؤول المعتمد فقط';
+  return `<input name="off_${kind}_${pfx}_name" class="off-input${cls}" value="${esc(val)}" ${lock} title="${title}">`;
+}
+
+const offEngineerBox = (f, canSign, pfx) => {
+  const s = signsOf(f);
   return `
-  <div class="off-box">
+  <div class="off-box off-official-box" data-offbox="engineer">
     <div class="off-box-title">مهندس المشروع</div>
-    <div class="off-line"><span class="off-label">الاسم:</span><b>${has ? esc(eng.name) : `<span class="eng-pending">${OFF.engPending}</span>`}</b></div>
-    <div class="off-line"><span class="off-label">التوقيع:</span>${has && eng.sigUrl ? `<img class="sig-img-inline" src="${esc(eng.sigUrl)}" alt="توقيع مهندس المشروع">` : '<span class="eng-pending">—</span>'}</div>
-    <div class="off-line"><span class="off-label">التاريخ:</span><b>${has ? esc(eng.date || '') + (eng.time ? ' — ' + esc(eng.time) : '') : '—'}</b></div>
+    <div class="off-line"><span class="off-label">الاسم:</span>${officialNameInput('engineer', pfx, s.engineerName, canSign)}</div>
+    <div class="off-line"><span class="off-label">التوقيع:</span>${sigSpotHtml('engineer', s.engineerSigUrl, canSign)}</div>
+    <div class="off-line"><span class="off-label">التاريخ:</span><input name="off_engineer_${pfx}_date" type="date" class="off-input off-sm${canSign ? ' off-open' : ''}" value="${esc(s.engineerDate || '')}" ${canSign ? '' : 'disabled'} title="صلاحية المراقب المعتمد فقط"></div>
   </div>`;
 };
 
-/* صندوق المستلم: يظهر كشكل ثابت في صفحة المقاول، وتُفتح خانة التوقيع
-   والاسم والتاريخ من صفحة المشرف فقط (توقيع المستلم مرتبط بالاسم من القائمة) */
-const offReceiverBox = rcv => {
-  const has = !!(rcv && rcv.name);
+/* مربع المستلم في موضعها الأصلي: اسم المستلم وتوقيعه وتاريخ الاستلام */
+const offReceiverBox = (f, canSign, pfx) => {
+  const s = signsOf(f);
   return `
-  <div class="off-box">
-    <div class="off-line"><span class="off-label">اسم المستلم:</span><b>${has ? esc(rcv.name) : '—'}</b></div>
-    <div class="off-line"><span class="off-label">التوقيع:</span>${has && rcv.sigUrl ? `<img class="sig-img-inline" src="${esc(rcv.sigUrl)}" alt="توقيع المستلم">` : '<span class="eng-pending">—</span>'}</div>
-    <div class="off-line"><span class="off-label">التاريخ:</span>${has && rcv.date ? `<b>${esc(rcv.date)}</b>` : '<span class="eng-pending">—</span>'}</div>
+  <div class="off-box off-official-box" data-offbox="receiver">
+    <div class="off-box-title">المستلم</div>
+    <div class="off-line"><span class="off-label">اسم المستلم:</span>${officialNameInput('receiver', pfx, s.receiverName, canSign)}</div>
+    <div class="off-line"><span class="off-label">توقيع المستلم:</span>${sigSpotHtml('receiver', s.receiverSigUrl, canSign)}</div>
+    <div class="off-line"><span class="off-label">تاريخ الاستلام:</span><input name="off_receiver_${pfx}_date" type="date" class="off-input off-sm${canSign ? ' off-open' : ''}" value="${esc(s.receiverDate || '')}" ${canSign ? '' : 'disabled'} title="صلاحية المستلم المعتمد فقط"></div>
   </div>`;
 };
 
-/* خانات الاستلام والتوقيع (اسم المستلم/التوقيع/التاريخ) — مقفلة على المقاول في كل الشاشات:
-   تظهر له للعرض فقط بقيمها المحفوظة، وتُعبأ وتُوقّع من صفحة المشرف فقط
-   (للمشرف والمراقبين المعتمدين) مع تسجيل اسم الدخول وتاريخ ووقت الإجراء */
-function offTrio(prefix, v) {
+/* مربع مدير المشروع في موضعها الأصلية: اسمه وتوقيعه وتاريخه */
+const offManagerBox = (f, canSign, pfx) => {
+  const s = signsOf(f);
+  return `
+  <div class="off-box off-official-box" data-offbox="manager">
+    <div class="off-box-title">مدير المشروع</div>
+    <div class="off-line"><span class="off-label">اسم مدير المشروع:</span>${officialNameInput('manager', pfx, s.managerName, canSign)}</div>
+    <div class="off-line"><span class="off-label">توقيع مدير المشروع:</span>${sigSpotHtml('manager', s.managerSigUrl, canSign)}</div>
+    <div class="off-line"><span class="off-label">التاريخ:</span><input name="off_manager_${pfx}_date" type="date" class="off-input off-sm${canSign ? ' off-open' : ''}" value="${esc(s.managerDate || '')}" ${canSign ? '' : 'disabled'} title="صلاحية مدير المشروع فقط"></div>
+  </div>`;
+};
+
+/* خانات الاستلام والتوقيع داخل جداول الاستمارتين (اسم المستلم/التوقيع/التاريخ)
+   في موضعها الأصلي — مقفلة على المقاول دائمًا، وتُفتح للمستلم/المشرف فقط */
+function offTrio(prefix, v, open) {
   v = v || {};
+  const dis = open ? '' : 'disabled';
+  const cls = open ? ' off-open' : '';
   return `<td class="off-trio">
-    <span class="off-label">اسم المستلم:</span><input name="${prefix}_recv" class="off-input off-xs" value="${esc(v.receiver || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
-    <span class="off-label">التوقيع:</span><input name="${prefix}_sign" class="off-input off-xs" value="${esc(v.sign || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
-    <span class="off-label">التاريخ:</span><input name="${prefix}_date" type="date" class="off-input off-xs" value="${esc(v.date || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
+    <span class="off-label">اسم المستلم:</span><input name="${prefix}_recv" class="off-input off-xs${cls}" value="${esc(v.receiver || '')}" ${dis} title="تُعبأ من المستلم/المشرف فقط">
+    <span class="off-label">التوقيع:</span><input name="${prefix}_sign" class="off-input off-xs${cls}" value="${esc(v.sign || '')}" ${dis} title="تُعبأ من المستلم/المشرف فقط">
+    <span class="off-label">التاريخ:</span><input name="${prefix}_date" type="date" class="off-input off-xs${cls}" value="${esc(v.date || '')}" ${dis} title="تُعبأ من المستلم/المشرف فقط">
   </td>`;
 }
 
-function offRow(prefix, label, v, withLen) {
+function offRow(prefix, label, v, withLen, open) {
   v = v || {};
   return `<tr>
     <td class="off-stage"><label class="off-chk"><input type="checkbox" name="${prefix}" value="${label}" class="row-toggle" ${v.checked ? 'checked' : ''}> ${label}</label></td>
     ${withLen ? `<td class="off-len"><input name="${prefix}_len" type="number" min="0" step="0.1" class="off-input off-xs" value="${esc(v.length || '')}" ${v.checked ? '' : 'disabled'}></td>` : ''}
-    ${offTrio(prefix, v, !v.checked)}
+    ${offTrio(prefix, v, open)}
   </tr>`;
 }
 
@@ -641,8 +705,10 @@ function offNature(name, options, sel) {
   return `<div class="off-nature"><b>طبيعة العمل :</b> ${options.map(o => `<label class="off-chk"><input type="checkbox" name="${name}" value="${o}" ${sel.includes(o) ? 'checked' : ''}> ${o}</label>`).join('')}</div>`;
 }
 
-function formATable(a) {
+function formATable(a, opts) {
   a = a || {};
+  opts = opts || {};
+  const open = !!opts.canReceiver;
   const pick = (arr, id) => (arr || []).find(x => x.id === id) || {};
   const ct = a.cutTiles || {};
   const cutChk = id => ((ct.cuts || []).find(x => x.id === id) || {}).checked ? 'checked' : '';
@@ -650,16 +716,17 @@ function formATable(a) {
   return `
   <div class="tbl-wrap"><table class="off-tbl">
     <tr class="off-sec-row"><td class="off-sec"><label class="off-chk"><input type="checkbox" name="fa_sec1" ${a.sec1 ? 'checked' : ''}> 1/ فحص عينة</label></td><td class="off-len off-len-head">الطول</td><td></td></tr>
-    ${OFF.samples.map(([id, label]) => offRow('fa_sample_' + id, label, pick(a.samples, id), true)).join('')}
+    ${OFF.samples.map(([id, label]) => offRow('fa_sample_' + id, label, pick(a.samples, id), true, open)).join('')}
     <tr class="off-sec-row"><td class="off-sec" colspan="2"><label class="off-chk"><input type="checkbox" name="fa_sec2" ${a.sec2 ? 'checked' : ''}> 2/ فحص درجة الدك للموقع</label></td><td></td></tr>
-    ${OFF.compaction.map(([id, label]) => `<tr><td class="off-stage" colspan="2"><label class="off-chk"><input type="checkbox" name="fa_dk_${id}" value="${label}" class="row-toggle" ${pick(a.compaction, id).checked ? 'checked' : ''}> ${label}</label></td>${offTrio('fa_dk_' + id, pick(a.compaction, id), !pick(a.compaction, id).checked)}</tr>`).join('')}
-    ${OFF.receipts.map(([id, label]) => `<tr><td class="off-stage" colspan="2"><label class="off-chk"><input type="checkbox" name="fa_rc_${id}" value="${label}" class="row-toggle" ${pick(a.receipts, id).checked ? 'checked' : ''}> ${label}</label></td>${offTrio('fa_rc_' + id, pick(a.receipts, id), !pick(a.receipts, id).checked)}</tr>`).join('')}
-    <tr><td class="off-stage" colspan="2"><b>5/</b> ${OFF.cuts.map(([id, label]) => `<label class="off-chk"><input type="checkbox" name="fa_ct_${id}" value="${label}" class="row-toggle" ${cutChk(id)}> ${label}</label>`).join(' ')}</td>${offTrio('fa_ct', ct, !ctAny)}</tr>
+    ${OFF.compaction.map(([id, label]) => `<tr><td class="off-stage" colspan="2"><label class="off-chk"><input type="checkbox" name="fa_dk_${id}" value="${label}" class="row-toggle" ${pick(a.compaction, id).checked ? 'checked' : ''}> ${label}</label></td>${offTrio('fa_dk_' + id, pick(a.compaction, id), open)}</tr>`).join('')}
+    ${OFF.receipts.map(([id, label]) => `<tr><td class="off-stage" colspan="2"><label class="off-chk"><input type="checkbox" name="fa_rc_${id}" value="${label}" class="row-toggle" ${pick(a.receipts, id).checked ? 'checked' : ''}> ${label}</label></td>${offTrio('fa_rc_' + id, pick(a.receipts, id), open)}</tr>`).join('')}
+    <tr><td class="off-stage" colspan="2"><b>5/</b> ${OFF.cuts.map(([id, label]) => `<label class="off-chk"><input type="checkbox" name="fa_ct_${id}" value="${label}" class="row-toggle" ${cutChk(id)}> ${label}</label>`).join(' ')}</td>${offTrio('fa_ct', ct, open)}</tr>
   </table></div>`;
 }
 
-function officialFormA(a) {
+function officialFormA(a, opts) {
   a = a || {};
+  opts = opts || {};
   const v = k => esc(a[k] || '');
   const per = a.period || [];
   return `
@@ -672,21 +739,22 @@ function officialFormA(a) {
     <div class="off-line"><span class="off-label">بموجب الترخيص رقم:</span>(<input name="fa_licenseNo" class="off-input off-sm" required value="${v('licenseNo')}">)<span class="off-label">، مرحلة رقم</span>(<input name="fa_stageNo" class="off-input off-sm" required value="${v('stageNo')}">)<span class="off-label">، الجهة التابع لها العمل:</span><input name="fa_workEntity" class="off-input" required value="${v('workEntity')}"></div>
     <div class="off-line"><span class="off-label">نوع الخدمة:</span><input name="fa_serviceType" class="off-input" required value="${v('serviceType')}"><span class="off-label">الطول الكلي للحفر في الترخيص:</span><input name="fa_totalLength" type="number" min="0" step="0.1" class="off-input off-sm" required value="${v('totalLength')}">م</div>
     ${offNature('fa_nature', OFF.natureA, a.nature)}
-    ${formATable(a)}
+    ${formATable(a, opts)}
     <div class="off-rows">
-      <div class="off-row">${offEngineerBox(a.engineer)}
+      <div class="off-row">${offEngineerBox(a, opts.canEngineer, 'a')}
         <div class="off-line"><span class="off-label">طول الحفر المطلوب اختياره:</span><input name="fa_deliverLength" type="number" min="0" step="0.1" class="off-input off-sm" required value="${v('deliverLength')}">م</div></div>
-      <div class="off-row">${offReceiverBox(a.signs)}
+      <div class="off-row">${offReceiverBox(a, opts.canReceiver, 'a')}
         <div class="off-line"><span class="off-label">وقت تسليمها للاستشاري من المقاول:</span>(س)<input name="fa_deliverS" type="number" min="0" max="23" class="off-input off-xs" required value="${v('deliverS')}">(د)<input name="fa_deliverM" type="number" min="0" max="59" class="off-input off-xs" required value="${v('deliverM')}">${OFF.periods.map(o => `<label class="off-chk"><input type="checkbox" name="fa_period" value="${o}" ${per.includes(o) ? 'checked' : ''}> ${o}</label>`).join('')}</div></div>
-      <div class="off-row">${offReceiverBox(a.signs)}
+      <div class="off-row">${offManagerBox(a, opts.canManager, 'a')}
         <div class="off-line off-notes"><span class="off-label">ملاحظات:</span><textarea name="fa_notes" rows="3">${esc(a.notes || '')}</textarea></div></div>
     </div>
-    ${offSignsShape(a.signs)}
+    ${opts.stamp || ''}
   </div>`;
 }
 
-function officialFormB(b) {
+function officialFormB(b, opts) {
   b = b || {};
+  opts = opts || {};
   const v = k => esc(b[k] || '');
   const per = b.period || [];
   return `
@@ -699,7 +767,7 @@ function officialFormB(b) {
       <div class="off-line"><span class="off-label">نأمل فحص موقع الحفر الخاص بنا في مدينة:</span><input name="fb_city" class="off-input" required value="${v('city')}"><span class="off-label">حي:</span><input name="fb_district" class="off-input" required value="${v('district')}"></div>
       <div class="off-line"><span class="off-label">بموجب الترخيص رقم:</span>(<input name="fb_licenseNo" class="off-input off-sm" required value="${v('licenseNo')}">)<span class="off-label">، مرحلة رقم</span>(<input name="fb_stageNo" class="off-input off-sm" required value="${v('stageNo')}">).</div>
       <div class="off-line"><span class="off-label">الجهة التابع لها العمل:</span><input name="fb_workEntity" class="off-input" required value="${v('workEntity')}"></div>
-      <div class="off-row">${offEngineerBox(b.engineer)}
+      <div class="off-row">${offEngineerBox(b, opts.canEngineer, 'b')}
         <div>
           <div class="off-line"><span class="off-label">نوع الخدمة:</span><input name="fb_serviceType" class="off-input" required value="${v('serviceType')}"></div>
           <div class="off-line"><span class="off-label">الطول الكلي للحفر في الترخيص:</span><input name="fb_totalLength" type="number" min="0" step="0.1" class="off-input off-sm" required value="${v('totalLength')}">م</div>
@@ -709,17 +777,17 @@ function officialFormB(b) {
     <div class="off-frame">
       <p class="off-bold">وقت تسليمها للاستشاري من المقاول:</p>
       <div class="off-line">(س)<input name="fb_deliverS" type="number" min="0" max="23" class="off-input off-xs" required value="${v('deliverS')}">(د)<input name="fb_deliverM" type="number" min="0" max="59" class="off-input off-xs" required value="${v('deliverM')}">${OFF.periods.map(o => `<label class="off-chk"><input type="checkbox" name="fb_period" value="${o}" ${per.includes(o) ? 'checked' : ''}> ${o}</label>`).join('')}</div>
-      <div class="off-row">${offReceiverBox(b.signs)}
-        <div>
-          <div class="off-line off-notes"><span class="off-label">ملاحظات:</span><textarea name="fb_notes" rows="4">${esc(b.notes || '')}</textarea></div>
-          <div class="off-line"><span class="off-label">أشعار رقم:</span><input name="fb_notificationNo" class="off-input" value="${v('notificationNo')}"></div>
-        </div></div>
+      <div class="off-line off-notes"><span class="off-label">ملاحظات:</span><textarea name="fb_notes" rows="4">${esc(b.notes || '')}</textarea></div>
+      <div class="off-line"><span class="off-label">أشعار رقم:</span><input name="fb_notificationNo" class="off-input" value="${v('notificationNo')}"></div>
     </div>
     <div class="off-frame">
-      <div class="off-row">${offReceiverBox(b.signs)}
-        <div class="off-line"><span class="off-label">تاريخ تسليم الشهادة للأمانة:</span><input name="fb_certDate" type="date" class="off-input off-sm" value="${v('certDate')}"></div></div>
+      <div class="off-boxes2">
+        ${offReceiverBox(b, opts.canReceiver, 'b')}
+        ${offManagerBox(b, opts.canManager, 'b')}
+      </div>
+      <div class="off-line"><span class="off-label">تاريخ تسليم الشهادة للأمانة:</span><input name="fb_certDate" type="date" class="off-input off-sm" value="${v('certDate')}"></div>
     </div>
-    ${offSignsShape(b.signs)}
+    ${opts.stamp || ''}
   </div>`;
 }
 
@@ -867,7 +935,7 @@ function viewNewRequest() {
   return `
   <section class="card">
     <h2 class="card-title">إرسال طلب جديد — الاستمارتان الرسميتان</h2>
-    <p class="muted" style="margin-bottom:14px;line-height:1.9">عبّئ <b>الاستمارتين الرسميتين</b> كاملتين في هذه الصفحة (واحدة تلو الأخرى)، وأرفق <b>رخصة الحفر</b> الصادرة من منصة بلدي مع <b>معاينتها قبل الحفظ</b>، ثم اضغط زر <b>(حفظ وإرسال الطلب)</b> أسفلهما — تُحفظ الاستمارتان والرخصة والتوقيعات معًا في <b>طلب واحد برقم موحد</b>.</p>
+    <p class="muted" style="margin-bottom:14px;line-height:1.9">عبّئ <b>الاستمارتين الرسميتين</b> كاملتين في هذه الصفحة (واحدة تلو الأخرى) وأنت تملأ بياناتك فقط، وأرفق <b>رخصة الحفر</b> الصادرة من منصة بلدي مع <b>معاينتها قبل الحفظ</b>، ثم اضغط زر <b>(حفظ وإرسال الطلب)</b> أسفلهما — تُحفظ الاستمارتان والرخصة معًا في <b>طلب واحد برقم موحد</b>، وتنتقلان كما هما إلى صفحة المشرفين والمراقبين ومدير المشروع لتعبئة الأسماء والتواقيع والتواريخ داخل مربعاتها الأصلية، ثم يعودان إلى حسابك بالتوقيعات الكاملة للطباعة.</p>
     <form id="req-form">
       ${officialFormA()}
       ${officialFormB()}
@@ -972,6 +1040,7 @@ function reqCard(r) {
     <div class="req-meta"><span>أُرسل: ${fmtDate(r.createdAt)}</span>${labLine}${decLine}</div>
     <div class="req-actions">
       <button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض التفاصيل والطباعة</button>
+      ${['approved', 'rejected'].includes(r.status) ? `<button type="button" class="btn primary sm-btn" data-pdf="${r.id}">تحميل PDF النهائي</button>` : ''}
       ${r.status === 'rejected' ? `<button type="button" class="btn primary sm-btn" data-edit="${r.id}">تعديل وإعادة إرسال</button>` : ''}
     </div>
   </div>`;
@@ -1088,7 +1157,7 @@ function viewAll() {
   return `
   <section class="card">
     <h2 class="card-title">صفحة المشرفين والمراقبين ومدير المشروع — جميع الطلبات</h2>
-    <p class="muted" style="margin-bottom:12px">تظهر الاستمارتان كما أدخلهما المقاول تمامًا — افتح الطلب لإدخال الأسماء والتواقيع والتاريخ داخل مربعاتهما الأصلية ثم اتخذ القرار.</p>
+    <p class="muted" style="margin-bottom:12px">تظهر الاستمارتان كما أدخلهما المقاول تمامًا دون أي تغيير — افتح الطلب لتعبئة خاناتك الأصلية داخل مربعاتها في الاستمارتين (كل مسؤول خاناته فقط بموجب دوره) ثم سجّل قرار الاعتماد أو الرفض.</p>
     <div class="filter-bar">
       <select id="f-status">
         <option value="">كل الحالات</option>
@@ -1121,7 +1190,7 @@ function viewArchive() {
       <input id="f-search" type="text" placeholder="ابحث برقم تصريح الحفر… (أو اسم المقاول أو رقم الطلب)">
     </div>
     <div class="tbl-wrap"><table class="tbl">
-      <thead><tr><th>رقم الطلب</th><th>رقم تصريح الحفر</th><th>اسم المقاول</th><th>تاريخ تقديم الطلب</th><th>حالة الطلب</th><th>المرفق</th><th></th></tr></thead>
+      <thead><tr><th>رقم الطلب</th><th>رقم تصريح الحفر</th><th>اسم المقاول</th><th>تاريخ تقديم الطلب</th><th>حالة الطلب</th><th>المرفق</th><th>نسخة PDF النهائية</th><th></th></tr></thead>
       <tbody id="all-body"></tbody>
     </table></div>
   </section>`;
@@ -1131,6 +1200,10 @@ function viewArchive() {
 function bindView() {
   $$('#view [data-open]').forEach(b => b.onclick = () => openRequest(b.dataset.open));
   $$('#view [data-edit]').forEach(b => b.onclick = () => openEditRequest(b.dataset.edit));
+  $$('#view [data-pdf]').forEach(b => b.onclick = () => {
+    const rr = requests.find(x => x.id === b.dataset.pdf);
+    if (rr) downloadRequestPdf(rr, true).catch(e => toast('تعذر إنشاء PDF: ' + (e.message || ''), false));
+  });
 
   if (session.role === 'contractor' && currentTab === 'new') {
     const form = $('#req-form');
@@ -1142,7 +1215,7 @@ function bindView() {
     }
   }
 
-  if ((session.role === 'supervisor' || session.role === 'inspector' || session.role === 'manager') && (currentTab === 'all' || currentTab === 'archive')) {
+  if (['supervisor', 'inspector', 'manager', 'receiver'].includes(session.role) && (currentTab === 'all' || currentTab === 'archive')) {
     const archiveMode = currentTab === 'archive';
     const fill = () => {
       const st = $('#f-status').value;
@@ -1160,6 +1233,7 @@ function bindView() {
           <td>${fmtDate(r.createdAt)}</td>
           <td><span class="badge ${STATUS[r.status].cls}">${STATUS[r.status].label}</span></td>
           <td>${attachmentUrl(r) ? `<a href="${attachmentUrl(r)}" target="_blank" rel="noopener">فتح المرفق</a>` : (r.attachmentName ? esc(r.attachmentName) : '—')}</td>
+          <td>${['approved', 'rejected'].includes(r.status) ? `<button type="button" class="btn primary sm-btn" data-pdf="${r.id}">تحميل PDF</button>` : '<span class="muted">بعد الاعتماد</span>'}</td>
           <td><button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض الاستمارتين والتوقيعات</button></td>
         </tr>` : `
         <tr>
@@ -1172,9 +1246,13 @@ function bindView() {
           <td>${fmtDate(r.createdAt)}</td>
           <td><button type="button" class="btn ghost sm-btn" data-open="${r.id}">عرض</button></td>
         </tr>`).join('') || (archiveMode
-          ? '<tr><td colspan="7" class="muted">لا توجد نتائج مطابقة في الأرشيف</td></tr>'
+          ? '<tr><td colspan="8" class="muted">لا توجد نتائج مطابقة في الأرشيف</td></tr>'
           : '<tr><td colspan="8" class="muted">لا توجد نتائج مطابقة</td></tr>');
       $$('#all-body [data-open]').forEach(b => b.onclick = () => openRequest(b.dataset.open));
+      $$('#all-body [data-pdf]').forEach(b => b.onclick = () => {
+        const rr = requests.find(x => x.id === b.dataset.pdf);
+        if (rr) downloadRequestPdf(rr, true).catch(e => toast('تعذر إنشاء PDF: ' + (e.message || ''), false));
+      });
     };
     $('#f-status').onchange = fill;
     $('#f-search').oninput = fill;
@@ -1232,20 +1310,20 @@ function actionFormHtml(r) {
       <div class="form-actions"><button class="btn primary" type="submit">حفظ التقرير وإرساله للاعتماد</button></div>
     </form>`;
   }
-  if (session.role === 'supervisor' && r.status !== 'approved' && r.status !== 'rejected') {
+  if (CAN.decision(session.role) && r.status !== 'approved' && r.status !== 'rejected') {
     return `
     <form id="act-form" class="subcard">
-      <h4>قرار المشرف</h4>
-      ${r.status !== 'inspected' ? '<p class="warn-note">تنبيه: لم تكتمل بعد مرحلة المختبر أو المعاينة الميدانية لهذا الطلب.</p>' : ''}
+      <h4>قرار الاعتماد أو الرفض — إجراء على الطلب نفسه (لا يُنشئ استمارة جديدة)</h4>
+      ${r.status === 'new' ? '<p class="warn-note">تنبيه: لم تُستكمل بعد توقيعات المسؤولين داخل مربعاتها في الاستمارتين.</p>' : ''}
       <div class="form-grid">
         <div class="field"><label>القرار *</label>
           <select name="decision" required>
             <option value="approve">اعتماد الطلب</option>
             <option value="reject">رفض الطلب</option>
           </select></div>
-        <div class="field full"><label>تعليق المشرف</label><textarea name="comment" rows="2"></textarea></div>
+        <div class="field full"><label>سبب/تعليق القرار</label><textarea name="comment" rows="2"></textarea></div>
       </div>
-      <div class="form-actions"><button class="btn primary" type="submit">تسجيل القرار</button></div>
+      <div class="form-actions"><button class="btn primary" type="submit">تسجيل القرار وحفظ حالة الطلب</button></div>
     </form>`;
   }
   return '';
@@ -1315,31 +1393,42 @@ function officialDetailHtml(r, previewMode) {
   const a = d.formA || {}, b = d.formB || {};
   const st = STATUS[r.status] || {};
   const showRound = r.status !== 'new' && !previewMode;
-  /* نتيجة الاعتماد تظهر على الاستمارتين نفسهما (قرار على الطلب — دون إنشاء استمارة جديدة) */
-  const dec = d.decision;
-  const stampHtml = (!previewMode && dec) ? `
-    <div class="decision-stamp ${dec.decision === 'approve' ? 'st-ok' : 'st-no'}">نتيجة الاعتماد على الاستمارتين: <b>${dec.decision === 'approve' ? 'موافق عليه' : 'مرفوض'}</b> — بواسطة ${esc(dec.by || '')} (${esc(ROLES[dec.byRole] || 'المشرف')}) — ${fmtDate(dec.at)}${dec.comment ? ' — ' + esc(dec.comment) : ''}</div>` : '';
-  /* الاستمارتان تنتقلان كما هما بالضبط — نفس الشكل ونفس الحقول والقيم المعبأة من المقاول دون أي تغيير */
+  const role = session.role;
+  /* الاستمارتان تنتقلان كما هما بالضبط — تُفتح خانات كل مسؤول داخل مربعه الأصلي فقط حسب دوره */
+  const opts = previewMode
+    ? { canEngineer: false, canReceiver: false, canManager: false }
+    : { canEngineer: CAN.engineerFields(role), canReceiver: CAN.receiverFields(role), canManager: CAN.managerFields(role) };
+  /* نتيجة الاعتماد تظهر داخل الاستمارتين نفسهما (قرار على الطلب — دون إنشاء استمارة جديدة) */
+  if (!previewMode && d.decision) opts.stamp = decisionStampHtml(d.decision);
   const formsAsSent = `
-    ${stampHtml}
     <div class="forms-as-sent" id="forms-as-sent">
-      ${officialFormA(a)}
-      ${officialFormB(b)}
+      ${officialFormA(a, opts)}
+      ${officialFormB(b, opts)}
     </div>`;
-  const isSupervisorSide = session.role === 'supervisor' || session.role === 'inspector' || session.role === 'manager';
+  const final = r.status === 'approved' || r.status === 'rejected';
   return `
     <div class="status-line">
       <span class="badge ${st.cls}">${st.label}</span>
       <span class="muted">رقم الطلب: <b>${esc(d.requestNo || '—')}</b> — رقم التصريح: <b>${esc(permitOf(r)) || '—'}</b> — أُرسل في ${fmtDate(r.createdAt)}</span>
     </div>
     ${formsAsSent}
-    ${(!previewMode && CAN.rowTrio(session.role)) ? trioEditBoxHtml() : ''}
     ${labBlock(d, showRound)}${inspBlock(d, showRound)}${decBlock(d, showRound)}
     ${histBlock(d)}
     ${attBlockRaw(r)}
     ${previewMode ? '' : actionFormHtml(r)}
-    ${(!previewMode && isSupervisorSide) ? signPanelHtml(r) : ''}
-    ${previewMode ? '' : '<div class="form-actions"><button id="print-btn" class="btn primary" type="button">معاينة وطباعة / تنزيل PDF</button></div>'}`;
+    ${previewMode ? '' : officialSaveBarHtml()}
+    ${previewMode ? '' : `<div class="form-actions"><button id="print-btn" class="btn primary" type="button">${final ? 'تحميل نسخة PDF النهائية للاستمارتين' : 'معاينة وطباعة الاستمارتين (PDF)'}</button></div>`}`;
+}
+
+/* شريط حفظ خانات المسؤول داخل مربعاته الأصلية — أزرار إجراء فقط وليست حقول نموذج */
+function officialSaveBarHtml() {
+  const role = session.role;
+  const btns = [];
+  if (CAN.engineerFields(role)) btns.push('<button type="button" id="save-eng-btn" class="btn primary sm-btn">حفظ اسم وتوقيع مهندس المشروع داخل مربعه</button>');
+  if (CAN.receiverFields(role)) btns.push('<button type="button" id="save-rcv-btn" class="btn primary sm-btn">حفظ خانات المستلم وتوقيعه داخل الاستمارتين</button>');
+  if (CAN.managerFields(role)) btns.push('<button type="button" id="save-mgr-btn" class="btn primary sm-btn">حفظ اسم وتوقيع مدير المشروع داخل مربعه</button>');
+  if (!btns.length) return '';
+  return `<div class="subcard official-save-bar"><h4>حفظ خاناتك داخل مربعاتها الأصلية في الاستمارتين</h4><div class="form-actions">${btns.join('')}</div><p class="muted">يُحفظ كل اسم وتوقيع وتاريخ داخل مربعه الأصلي في الاستمارتين نفسهما، ويُسجل اسم الدخول وتاريخ ووقت الإجراء في سجل الطلب. لا يمكن لأي دور تعديل خانات دور آخر أو بيانات المقاول.</p></div>`;
 }
 
 function detailHtml(r) {
@@ -1444,9 +1533,12 @@ function detailHtml(r) {
     <div class="form-actions"><button id="print-btn" class="btn primary" type="button">طباعة النموذج</button></div>`;
 }
 
-/* قفل الاستمارتين المعروضتين في نافذة التفاصيل للاطلاع فقط — نفس الشكل دون أي تعديل */
+/* قفل كل خانات الاستمارتين في نافذة التفاصيل — عدا خانات المسؤول المخوّل
+   (.off-open) التي فُتحت داخل مربعها الأصلي بموجب صلاحية دوره */
 function lockFormsAsSent() {
-  $$('#forms-as-sent input, #forms-as-sent select, #forms-as-sent textarea').forEach(el => { el.disabled = true; });
+  $$('#forms-as-sent input, #forms-as-sent select, #forms-as-sent textarea').forEach(el => {
+    if (!el.classList.contains('off-open')) el.disabled = true;
+  });
 }
 
 function openRequest(id) {
@@ -1456,310 +1548,141 @@ function openRequest(id) {
   $('#modal-body').innerHTML = detailHtml(r);
   $('#modal').classList.remove('hidden');
   lockFormsAsSent();
-  $('#print-btn').onclick = () => buildPrint(r);
+  const pb = $('#print-btn');
+  if (pb) pb.onclick = () => handlePrintClick(r);
   if (session.role === 'inspector') initSigSlot();
-  // لوحة التوقيعات داخل المربعات الأصلية — صفحة المشرفين والمراقبين ومدير المشروع فقط
-  if ((session.role === 'supervisor' || session.role === 'inspector' || session.role === 'manager') && r.data.formA && r.data.formB) {
-    initSignPanel(r);
-    const sf = $('#sign-form');
-    if (sf) sf.onsubmit = e => { e.preventDefault(); saveSignatures(r, new FormData(sf)); };
-    // خانات الاستلام والتوقيع داخل الجدول: تُفتح للمشرف والمراقبين فقط (ليست من صلاحية مدير المشروع)
-    if (CAN.rowTrio(session.role)) {
-      const ub = $('#trio-unlock-btn');
-      if (ub) ub.onclick = () => {
-        $$('#forms-as-sent .off-trio input').forEach(i => { i.disabled = false; });
-        const sb = $('#trio-save-btn'); if (sb) sb.classList.remove('hidden');
-        ub.classList.add('hidden');
-        toast('فُتحت خانات الاستلام والتوقيع للتحرير — لا تنسَ الضغط على (حفظ خانات الاستلام والتوقيع)');
-      };
-      const tsb = $('#trio-save-btn');
-      if (tsb) tsb.onclick = () => saveRowSigns(r);
-    }
-  }
+  // خانات المسؤولين داخل مربعاتها الأصلية — لوحات الرسم وأزرار الحفظ حسب الدور
+  if (r.data.formA && r.data.formB) wireOfficialSignBoxes(r);
   const af = $('#act-form');
   if (af) af.onsubmit = e => {
     e.preventDefault();
     const fd = new FormData(af);
     if (session.role === 'lab') saveLab(r, fd);
-    else if (session.role === 'inspector') saveInspection(r, fd);
-    else if (session.role === 'supervisor') saveDecision(r, fd);
+    else if (CAN.decision(session.role)) saveDecision(r, fd);
   };
 }
 
-/* ---------- لوحة التوقيعات المعتمدة على الاستمارتين (صفحة المشرفين والمراقبين ومدير المشروع) ---------- */
-let signSig = null; // التوقيع المعتمد المختار في اللوحة { id, url }
+/* =====================================================================
+   خانات المسؤولين داخل مربعاتهم الأصلية في الاستمارتين
+   صفحة المشرفين والمراقبين ومدير المشروع — كل دور يحفظ خاناته فقط
+   ---------------------------------------------------------------------
+   المراقب: مربع مهندس المشروع | المستلم: مربع المستلم + خانات الجداول
+   مدير المشروع: مربع مدير المشروع | المشرف: إشراف عام
+   التوقيع مرتبط بحساب الدخول (لا يمكن التوقيع باسم غيره)، ويُسجل اسم
+   الدخول وتاريخ ووقت الإجراء في سجل الطلب عند كل حفظ.
+   ===================================================================== */
+const hasInk = cv => { try { return cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data.some(px => px !== 0); } catch (e) { return false; } };
 
-function signPanelHtml(r) {
-  const a = (r.data.formA || {}).signs || {}, b = (r.data.formB || {}).signs || {};
-  const role = session.role;
-  const isInsp = role === 'inspector', isMgr = role === 'manager';
-  // اسم المراقب: للمراقب مقفل باسم حسابه ولا يستطيع اختيار اسم مراقب آخر أو استخدام توقيعه
-  const inspField = isInsp
-    ? `<select name="sg_inspector" disabled><option selected>${esc(session.name)}</option></select>
-       <p class="muted" style="margin-top:4px">اسمك من حساب دخولك — لا يمكنك اختيار اسم مراقب آخر أو استخدام توقيعه، ويُسجل مع التوقيع اسمك وتاريخ ووقت التوقيع.</p>`
-    : (CAN.inspectorFields(role)
-        ? ((NAMES.inspectors || []).length
-            ? `<select name="sg_inspector" id="sg-insp">${nameOptions(NAMES.inspectors, 'اختر اسم المراقب…', a.inspectorName)}</select>`
-            : `<input name="sg_inspector" id="sg-insp" value="${esc(a.inspectorName || '')}" placeholder="اكتب اسم المراقب (تُضاف القائمة لاحقاً)">`)
-        : `<select name="sg_inspector" disabled><option selected>${esc(a.inspectorName || '—')}</option></select><p class="muted" style="margin-top:4px">صلاحية هذا الحقل للمراقب المعتمد فقط.</p>`);
-  // اسم مدير المشروع: لمدير المشروع مقفل باسم حسابه — ولا يستطيع باقي الأدوار تعديله
-  const mgrField = isMgr
-    ? `<select name="sg_manager" disabled><option selected>${esc(session.name)}</option></select>
-       <p class="muted" style="margin-top:4px">اسمك من حساب دخولك — صلاحيتك هنا اسم مدير المشروع وتوقيعه فقط، ولا يمكنك التعديل على باقي الحقول.</p>`
-    : (CAN.managerFields(role)
-        ? ((NAMES.projectManagers || []).length
-            ? `<select name="sg_manager" id="sg-mgr">${nameOptions(NAMES.projectManagers, 'اختر…', a.managerName)}</select>`
-            : `<input name="sg_manager" id="sg-mgr" value="${esc(a.managerName || '')}" placeholder="اكتب الاسم (تُضاف القائمة لاحقاً)">`)
-        : `<select name="sg_manager" disabled><option selected>${esc(a.managerName || '—')}</option></select><p class="muted" style="margin-top:4px">صلاحية هذا الحقل لمدير المشروع فقط.</p>`);
-  const rcvField = CAN.receiverFields(role)
-    ? ((NAMES.receivers || []).length
-        ? `<select name="sg_receiver" id="sg-rcv">${nameOptions(NAMES.receivers, 'اختر…', a.receiverName)}</select>`
-        : `<input name="sg_receiver" id="sg-rcv" value="${esc(a.receiverName || '')}" placeholder="اكتب الاسم (تُضاف القائمة لاحقاً)">`)
-    : `<select name="sg_receiver" disabled><option selected>${esc(a.receiverName || '—')}</option></select><p class="muted" style="margin-top:4px">صلاحية هذا الحقل للمستلم/المراقب المعتمد فقط.</p>`;
-  const dateDis = CAN.signDates(role) ? '' : 'disabled';
-  const roleNote = isInsp
-    ? 'صلاحيتك: اسمك وتوقيعك كمراقب + اسم المستلم وتوقيعه وتواريخ التوقيع — ولا يمكنك تعديل اسم مدير المشروع أو بيانات المقاول.'
-    : (isMgr
-        ? 'صلاحيتك: اسم مدير المشروع وتوقيعه فقط — ولا يمكنك تعديل حقول المراقب أو المستلم أو بيانات المقاول.'
-        : 'صلاحيتك: كل حقول الأسماء والتواقيع والتواريخ + قرار القبول أو الرفض — ولا يمكنك التعديل على بيانات المقاول.');
-  return `
-  <form id="sign-form" class="subcard">
-    <h4>التوقيعات المعتمدة داخل مربعاتها الأصلية بالاستمارتين — لأصحاب الصلاحية فقط</h4>
-    <p class="muted" style="margin-bottom:10px">${roleNote}</p>
-    <div class="form-grid">
-      <div class="field"><label>اسم المراقب *</label>${inspField}</div>
-      <div class="field"><label>توقيع المراقب (يظهر تلقائياً مرتبطاً بالاسم المعتمد)</label>
-        <div id="sg-insp-sig" class="sg-sig-box"><span class="muted">جارِ تحميل التوقيع…</span></div></div>
-      <div class="field"><label>اسم مدير المشروع</label>${mgrField}</div>
-      <div class="field"><label>توقيع مدير المشروع (يظهر تلقائياً إن كان مرتبطاً باسمه في قائمة الأسماء المعتمدة)</label>
-        <div id="sg-mgr-sig" class="sg-sig-box"><span class="muted">—</span></div></div>
-      <div class="field"><label>اسم المستلم</label>${rcvField}</div>
-      <div class="field"><label>توقيع المستلم (يظهر تلقائياً إن كان مرتبطاً باسمه)</label>
-        <div id="sg-rcv-sig" class="sg-sig-box"><span class="muted">—</span></div></div>
-      <div class="field"><label>تاريخ التوقيع — الاستمارة الأولى</label><input name="sg_date_a" type="date" ${dateDis} value="${esc(a.receiverDate || today())}"></div>
-      <div class="field"><label>تاريخ التوقيع — الاستمارة الثانية</label><input name="sg_date_b" type="date" ${dateDis} value="${esc(b.receiverDate || today())}"></div>
-    </div>
-    <div class="form-actions"><button class="btn primary" type="submit">إدخال الاسم والتوقيع داخل مربعاتهما في الاستمارتين</button></div>
-    <p class="muted">عند الحفظ يُختم الاسم والتوقيع داخل المربعات الأصلية نفسها في الاستمارتين بنفس رقم الطلب، ويُسجل اسم الدخول وتاريخ ووقت الإجراء في سجل الطلب.</p>
-  </form>`;
-}
-
-async function initSignPanel(r) {
-  const role = session.role;
-  const isInsp = role === 'inspector', isMgr = role === 'manager';
-  const box = isMgr ? $('#sg-mgr-sig') : $('#sg-insp-sig');
-  if (!box) return;
-  signSig = null;
-  const sigImg = (url, note) => `<img class="sig-img" src="${esc(url)}" alt="التوقيع المعتمد">` + (note ? `<span class="muted">${esc(note)}</span>` : '');
-  const sA = ((r.data.formA || {}).signs) || {};
-  const fillStatic = (boxEl, url, emptyMsg) => { if (boxEl) boxEl.innerHTML = url ? sigImg(url) : `<span class="muted">${esc(emptyMsg || '—')}</span>`; };
-  // للأدوار غير المختصة: عرض القيم المحفوظة للحقول الأخرى دون أي تعديل
-  if (isMgr) {
-    fillStatic($('#sg-insp-sig'), sA.inspectorSigUrl, sA.inspectorName ? 'الاسم محفوظ — توقيعه غير مرتبط' : '—');
-    fillStatic($('#sg-rcv-sig'), sA.receiverSigUrl, sA.receiverName ? 'الاسم محفوظ — توقيعه غير مرتبط' : '—');
-  } else if (isInsp) {
-    fillStatic($('#sg-mgr-sig'), sA.managerSigUrl, sA.managerName ? 'الاسم محفوظ — صلاحية توقيعه لمدير المشروع فقط' : '—');
-  }
-  if (isInsp || isMgr) {
-    // توقيعي المعتمد يظهر تلقائياً: من قائمة الأسماء أو من توقيع حسابي المحفوظ
-    const linked = isInsp ? inspectorSigUrl(session.name) : managerSigUrl(session.name);
-    let url = linked;
-    let sigId = '';
-    if (!url) {
-      try { const s = await Store.getSignature(session.id); if (s) { url = s.url; sigId = s.id || ''; } } catch (e) {}
-    }
-    if (url) {
-      signSig = { id: sigId, url };
-      box.innerHTML = sigImg(url, 'توقيعك المعتمد — يُنسخ تلقائياً إلى مربعه الأصلي في الاستمارتين عند الحفظ');
-    } else {
-      box.innerHTML = '<span class="muted">لا يوجد توقيع معتمد لحسابك بعد — ارسمه بالأسفل واعتمده (مرة واحدة يكفي لكل طلباتك)</span>';
-    }
-    if (!url) {
-    const slot = document.createElement('div');
-    slot.className = 'sig-slot';
-    slot.innerHTML = `
-      <canvas class="sig-pad" width="520" height="180"></canvas>
-      <div class="form-actions" style="margin-top:8px">
-        <button type="button" class="btn ghost sm-btn sg-clear">مسح التوقيع</button>
-        <button type="button" class="btn primary sm-btn sg-save">اعتماد التوقيع وحفظه لحسابي</button>
-      </div>
-      <p class="muted">ارسم توقيعك داخل الإطار ثم اعتمده — بعد الاعتماد يُنسخ تلقائياً إلى مربعه الأصلي في الاستمارتين ويرتبط بحسابك فقط.</p>`;
-    box.appendChild(slot);
-    const cv = slot.querySelector('canvas'), ctx = cv.getContext('2d');
-    ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#183B43';
+/* تفعيل لوحات رسم التوقيع داخل المربعات الأصلية + ربط أزرار الحفظ حسب الدور */
+function wireOfficialSignBoxes(r) {
+  const gateFor = kind => ({ engineer: CAN.engineerFields, receiver: CAN.receiverFields, manager: CAN.managerFields }[kind] || (() => false))(session.role);
+  $$('#forms-as-sent .sig-pad-sm').forEach(cv => {
+    const kind = cv.dataset.kind;
+    if (!gateFor(kind)) { cv.remove(); return; } // حماية إضافية: لا لوحة رسم لمن لا صلاحية له
+    const ctx = cv.getContext('2d');
+    ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.strokeStyle = '#183B43';
     let drawing = false;
     const pos = ev => { const rr = cv.getBoundingClientRect(); return [(ev.clientX - rr.left) * (cv.width / rr.width), (ev.clientY - rr.top) * (cv.height / rr.height)]; };
     cv.addEventListener('pointerdown', ev => { drawing = true; const p = pos(ev); ctx.beginPath(); ctx.moveTo(p[0], p[1]); try { cv.setPointerCapture(ev.pointerId); } catch (e) {} });
     cv.addEventListener('pointermove', ev => { if (!drawing) return; const p = pos(ev); ctx.lineTo(p[0], p[1]); ctx.stroke(); });
     ['pointerup', 'pointercancel'].forEach(t => cv.addEventListener(t, () => { drawing = false; }));
-    slot.querySelector('.sg-clear').onclick = () => ctx.clearRect(0, 0, cv.width, cv.height);
-    slot.querySelector('.sg-save').onclick = async () => {
-      if (!cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data.some(px => px !== 0)) { toast('ارسم توقيعك داخل الإطار أولاً', false); return; }
-      const btn = slot.querySelector('.sg-save');
-      btn.disabled = true; btn.textContent = 'جارِ الاعتماد…';
-      try {
-        const s = await Store.saveSignature(session.id, cv.toDataURL('image/png'));
-        inspectorSig = s; signSig = { id: s.id || '', url: s.url };
-        box.innerHTML = sigImg(s.url, 'تم اعتماد توقيعك — يُنسخ تلقائياً إلى مربعه الأصلي في الاستمارتين عند الحفظ');
-        toast('تم اعتماد توقيعك وحفظه في حسابك');
-      } catch (e) {
-        toast('تعذر حفظ التوقيع: ' + (e.message || ''), false);
-        btn.disabled = false; btn.textContent = 'اعتماد التوقيع وحفظه لحسابي';
-      }
-    };
-    if (isInsp) {
-      // المراقب يختار اسم المستلم فيظهر توقيعه المرتبط تلقائياً
-      const rcv = $('#sg-rcv'), rBox = $('#sg-rcv-sig');
-      const updRcv = () => {
-        const rn = rcv ? (rcv.value || '').trim() : '';
-        const rUrl = receiverSigUrl(rn);
-        if (rBox) rBox.innerHTML = rUrl ? sigImg(rUrl) : '<span class="muted">—</span>';
-      };
-      if (rcv) { rcv.addEventListener('change', updRcv); rcv.addEventListener('input', updRcv); }
-      updRcv();
-    }
-    }
-    return;
-  }
-  // المشرف: اختيار اسم المراقب يُظهر توقيعه المعتمد المرتبط به تلقائياً
-  const upd = () => {
-    const el = $('#sg-insp');
-    const n = el ? (el.value || '').trim() : '';
-    const url = inspectorSigUrl(n);
-    signSig = url ? { id: '', url } : null;
-    box.innerHTML = url ? sigImg(url) : '<span class="muted">لا يوجد توقيع معتمد لهذا الاسم — يُضاف التوقيع في قائمة الأسماء أو يُعتمد من حساب المراقب نفسه</span>';
-    const rEl = $('#sg-rcv');
-    const rn = rEl ? (rEl.value || '').trim() : '';
-    const rUrl = receiverSigUrl(rn);
-    const rBox = $('#sg-rcv-sig');
-    if (rBox) rBox.innerHTML = rUrl ? sigImg(rUrl) : '<span class="muted">—</span>';
-    const mEl = $('#sg-mgr');
-    const mn = mEl ? (mEl.value || '').trim() : '';
-    const mUrl = managerSigUrl(mn);
-    const mBox = $('#sg-mgr-sig');
-    if (mBox) mBox.innerHTML = mUrl ? sigImg(mUrl) : '<span class="muted">—</span>';
-  };
-  const sel = $('#sg-insp'), rcv = $('#sg-rcv'), mgr = $('#sg-mgr');
-  if (sel) { sel.addEventListener('change', upd); sel.addEventListener('input', upd); }
-  if (rcv) { rcv.addEventListener('change', upd); rcv.addEventListener('input', upd); }
-  if (mgr) { mgr.addEventListener('change', upd); mgr.addEventListener('input', upd); }
-  upd();
+  });
+  $$('#forms-as-sent .sig-clear').forEach(b => {
+    b.onclick = () => $$(`#forms-as-sent .sig-pad-sm[data-kind="${b.dataset.kind}"]`).forEach(cv => cv.getContext('2d').clearRect(0, 0, cv.width, cv.height));
+  });
+  const se = $('#save-eng-btn'); if (se) se.onclick = () => saveOfficialSigns(r, 'engineer');
+  const sr = $('#save-rcv-btn'); if (sr) sr.onclick = () => saveOfficialSigns(r, 'receiver');
+  const sm = $('#save-mgr-btn'); if (sm) sm.onclick = () => saveOfficialSigns(r, 'manager');
 }
 
-async function saveSignatures(r, fd) {
-  /* بوابة الصلاحيات: التوقيع من صفحة المشرفين والمراقبين ومدير المشروع فقط
-     وكل دور يحفظ حقوله فقط — لا يمس حقول الأدوار الأخرى ولا بيانات المقاول */
-  if (!(session.role === 'supervisor' || session.role === 'inspector' || session.role === 'manager')) {
-    toast('التوقيع من صفحة المشرفين والمراقبين ومدير المشروع فقط', false); return;
+/* توقيع مرتبط بالاسم وصاحب الحساب:
+   رسم داخل المربع → يُعتمد ويُحفظ لحسابه | اسم آخر → توقيعه المرتبط في قوائم الأسماء */
+async function ensureOfficialSig(kind, name) {
+  if (name && name !== session.name) return linkedSig(ROLE_LIST[kind] || [], name);
+  const cvs = $$(`#forms-as-sent .sig-pad-sm[data-kind="${kind}"]`);
+  for (const cv of cvs) {
+    if (hasInk(cv)) { const s = await Store.saveSignature(session.id, cv.toDataURL('image/png')); return s.url; }
   }
-  const g = k => { const x = fd.get(k); return x ? String(x).trim() : ''; };
-  const role = session.role;
-  const isInsp = role === 'inspector', isMgr = role === 'manager';
-  const allowInsp = CAN.inspectorFields(role);   // المشرف + المراقب
-  const allowMgr  = CAN.managerFields(role);     // المشرف + مدير المشروع
-  const allowRcv  = CAN.receiverFields(role);    // المشرف + المراقب
-  // الأسماء المقفلة تؤخذ من حساب الجلسة مباشرة (الحقل المقفل لا تلتقطه FormData)
-  const inspName = isInsp ? session.name : g('sg_inspector');
-  const mgrName  = isMgr  ? session.name : g('sg_manager');
-  // حماية إضافية على الخادم والمتصفح: لا يمكن التوقيع باسم شخص آخر
-  if (isInsp && inspName !== session.name) { toast('لا يمكن التوقيع باسم مراقب آخر — التوقيع مرتبط بحساب دخولك', false); return; }
-  if (isMgr && mgrName !== session.name)   { toast('لا يمكن التوقيع باسم مدير مشروع آخر — التوقيع مرتبط بحساب دخولك', false); return; }
-  const sig = (signSig && signSig.url) ? signSig : (inspectorSig && inspectorSig.url ? inspectorSig : null);
-  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
+  try { const s = await Store.getSignature(session.id); if (s) return s.url; } catch (e) {}
+  return '';
+}
+
+/* حفظ خانات مسؤول داخل مربعه الأصلي في الاستمارتين — كل دور يحفظ خاناته فقط:
+   يُكتب الاسم والتوقيع والتاريخ داخل المربع الأصلي نفسه (وليس في مربع إضافي)،
+   والمستلم يشمل خانات الاستلام داخل جداول الاستمارة الأولى، ويُسجل الإجراء */
+async function saveOfficialSigns(r, kind) {
+  const gate = { engineer: CAN.engineerFields, receiver: CAN.receiverFields, manager: CAN.managerFields }[kind];
+  if (!gate || !gate(session.role)) { toast('صلاحية هذه الخانات للمسؤول المعتمد فقط', false); return; }
+  const box = $('#forms-as-sent');
+  if (!box) return;
+  const meta = {
+    engineer: { label: 'مهندس المشروع (المراقب)', nm: 'engineerName', sg: 'engineerSigUrl', dt: 'engineerDate', need: 'ارسم توقيعك داخل مربع مهندس المشروع أولاً' },
+    receiver: { label: 'المستلم', nm: 'receiverName', sg: 'receiverSigUrl', dt: 'receiverDate', need: 'ارسم توقيع المستلم داخل مربعه أولاً' },
+    manager:  { label: 'مدير المشروع', nm: 'managerName', sg: 'managerSigUrl', dt: 'managerDate', need: 'ارسم توقيعك داخل مربع مدير المشروع أولاً' }
+  }[kind];
+  r = freshReq(r);
   const data = { ...r.data };
-  const time = new Date().toTimeString().slice(0, 5);
-  const mkSigns = (old, date) => {
-    const o = old || {};
-    /* كل دور يُبقي قيم الأدوار الأخرى كما هي محفوظة في قاعدة البيانات — لا مسح ولا تعديل */
-    return {
-      inspectorName: allowInsp ? (inspName || o.inspectorName || '') : (o.inspectorName || ''),
-      inspectorSigId: allowInsp && sig ? (sig.id || '') : (o.inspectorSigId || ''),
-      inspectorSigUrl: allowInsp && sig ? sig.url : (o.inspectorSigUrl || ''),
-      managerName: allowMgr ? (mgrName || o.managerName || '') : (o.managerName || ''),
-      managerSigUrl: allowMgr ? (managerSigUrl(mgrName) || (isMgr && sig ? sig.url : '') || o.managerSigUrl || '') : (o.managerSigUrl || ''),
-      receiverName: allowRcv ? (g('sg_receiver') || o.receiverName || '') : (o.receiverName || ''),
-      receiverSigUrl: allowRcv ? (receiverSigUrl(g('sg_receiver')) || o.receiverSigUrl || '') : (o.receiverSigUrl || ''),
-      receiverDate: date || o.receiverDate || '',
-      signedBy: session.name,
-      signedByRole: ROLES[role] || '',
-      signedAt: nowISO()
-    };
-  };
-  // ختم الاسم والتوقيع داخل مربع مهندس المشروع الأصلي بالاستمارتين عند وجود توقيع معتمد (لمدير المشروع لا يمس المربع — توقيعه في مربعه الأصلي)
-  if (!isMgr && sig && inspName) {
-    const eng = { name: inspName, sigId: sig.id || '', sigUrl: sig.url, date: today(), time, by: session.name, byRole: ROLES[role] || '' };
-    if (data.formA) data.formA = { ...data.formA, engineer: eng };
-    if (data.formB) data.formB = { ...data.formB, engineer: eng };
+  const g = sel => { const el = box.querySelector(sel); return el ? String(el.value || '').trim() : ''; };
+  const names = ['a', 'b'].map(pfx => g(`[name="off_${kind}_${pfx}_name"]`)).filter(Boolean);
+  if (!names.length) { toast('اكتب الاسم داخل المربع أولاً', false); return; }
+  // التوقيع مرتبط بالاسم (توقيع صاحب الحساب أو توقيع مرتبط بالاسم في القوائم المعتمدة)
+  const sigByName = {};
+  for (const n of [...new Set(names)]) sigByName[n] = await ensureOfficialSig(kind, n);
+  const isOwner = session.role === ROLE_OWNER[kind];
+  const missingSig = names.filter(n => !sigByName[n]);
+  if (isOwner && missingSig.length) { toast(meta.need, false); return; }
+  ['a', 'b'].forEach(pfx => {
+    const form = pfx === 'a' ? data.formA : data.formB;
+    if (!form) return;
+    const name = g(`[name="off_${kind}_${pfx}_name"]`);
+    if (!name) return;
+    const sgn = { ...(form.signs || {}) };
+    sgn[meta.nm] = name;
+    sgn[meta.sg] = sigByName[name] || sgn[meta.sg] || '';
+    sgn[meta.dt] = g(`[name="off_${kind}_${pfx}_date"]`) || today();
+    sgn[kind + 'By'] = session.name;
+    sgn[kind + 'ByRole'] = ROLES[session.role] || '';
+    sgn[kind + 'At'] = nowISO();
+    form.signs = sgn;
+  });
+  // خانات الاستلام والتوقيع داخل جداول الاستمارة الأولى — من صلاحية المستلم/المشرف
+  if (kind === 'receiver') {
+    const updRows = (arr, p) => (arr || []).map(row => ({
+      ...row,
+      receiver: g(`[name="${p}${row.id}_recv"]`) || row.receiver || '',
+      sign: g(`[name="${p}${row.id}_sign"]`) || row.sign || '',
+      date: g(`[name="${p}${row.id}_date"]`) || row.date || ''
+    }));
+    if (data.formA) {
+      data.formA = { ...data.formA };
+      data.formA.samples = updRows(data.formA.samples, 'fa_sample_');
+      data.formA.compaction = updRows(data.formA.compaction, 'fa_dk_');
+      data.formA.receipts = updRows(data.formA.receipts, 'fa_rc_');
+      if (data.formA.cutTiles) data.formA.cutTiles = {
+        ...data.formA.cutTiles,
+        receiver: g('[name="fa_ct_recv"]') || data.formA.cutTiles.receiver || '',
+        sign: g('[name="fa_ct_sign"]') || data.formA.cutTiles.sign || '',
+        date: g('[name="fa_ct_date"]') || data.formA.cutTiles.date || ''
+      };
+    }
   }
-  if (data.formA) data.formA = { ...data.formA, signs: mkSigns(data.formA.signs, g('sg_date_a')) };
-  if (data.formB) data.formB = { ...data.formB, signs: mkSigns(data.formB.signs, g('sg_date_b')) };
   data.history = [...(r.data.history || []), {
     at: nowISO(), by: session.name,
-    action: 'إدخال الاسم والتوقيع داخل مربعاتهما الأصلية في الاستمارتين من صفحة المشرفين والمراقبين ومدير المشروع',
-    note: 'بواسطة: ' + session.name + ' (' + (ROLES[role] || '') + ')'
-      + (allowInsp && inspName ? ' — المراقب: ' + inspName : '')
-      + (allowMgr && mgrName ? ' — مدير المشروع: ' + mgrName : '')
-      + (allowRcv && g('sg_receiver') ? ' — المستلم: ' + g('sg_receiver') : '')
+    action: 'تعبئة خانات ' + meta.label + ' داخل مربعها الأصلي في الاستمارتين',
+    note: 'بواسطة: ' + session.name + ' (' + (ROLES[session.role] || '') + ')'
+      + (names.length ? ' — الاسم داخل المربع: ' + names.join('، ') : '')
       + ' — تاريخ ووقت الإجراء: ' + fmtDate(nowISO())
   }];
+  const patch = { data: JSON.stringify(data) };
+  if (r.status === 'new') patch.status = 'lab_done'; // دخول الطلب قيد المراجعة بعد أول تعبئة
   try {
-    await Store.updateRequest(r.id, { data: JSON.stringify(data) });
-    $('#modal').classList.add('hidden');
-    toast('تم إدخال الاسم والتوقيع داخل مربعاتهما في الاستمارتين بنجاح' + (sig ? '' : ' — تنبيه: لم يُختم التوقيع لعدم وجود توقيع معتمد للاسم'));
-    renderView();
-  } catch (e) { toast('تعذر حفظ التوقيعات: ' + (e.message || ''), false); }
-}
-
-/* ---------- خانات الاستلام والتوقيع داخل جداول الاستمارتين (صفحة المشرفين والمراقبين) ---------- */
-function trioEditBoxHtml() {
-  return `
-  <div class="subcard trio-edit-box" id="trio-edit-box">
-    <h4>خانات الاستلام والتوقيع داخل جدول الاستمارة الأولى — للمشرف والمراقبين المعتمدين فقط</h4>
-    <p class="muted">اسم المستلم وتوقيعه وتاريخ الاستلام لكل مرحلة لا يعبأها المقاول ولا يعدّلها — تُدار من هنا فقط، ويُسجل اسم الدخول وتاريخ ووقت الإجراء في سجل الطلب.</p>
-    <div class="form-actions">
-      <button type="button" id="trio-unlock-btn" class="btn ghost sm-btn">فتح الخانات للتحرير (للمشرف والمراقبين)</button>
-      <button type="button" id="trio-save-btn" class="btn primary sm-btn hidden">حفظ خانات الاستلام والتوقيع</button>
-    </div>
-  </div>`;
-}
-
-async function saveRowSigns(r) {
-  if (!r || !CAN.rowTrio(session.role)) {
-    toast('تعبئة خانات الاستلام والتوقيع من صفحة المشرفين والمراقبين فقط', false); return;
-  }
-  const box = document.querySelector('#forms-as-sent');
-  if (!box) return;
-  const g = k => { const el = box.querySelector(`[name="${k}"]`); return el ? String(el.value || '').trim() : ''; };
-  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
-  const data = { ...r.data };
-  if (data.formA) {
-    data.formA = { ...data.formA };
-    const updRows = (arr, pfx) => (arr || []).map(row => {
-      const c = { ...row };
-      c.receiver = g(pfx + row.id + '_recv');
-      c.sign = g(pfx + row.id + '_sign');
-      c.date = g(pfx + row.id + '_date');
-      return c;
-    });
-    data.formA.samples = updRows(data.formA.samples, 'fa_sample_');
-    data.formA.compaction = updRows(data.formA.compaction, 'fa_dk_');
-    data.formA.receipts = updRows(data.formA.receipts, 'fa_rc_');
-    if (data.formA.cutTiles) data.formA.cutTiles = { ...data.formA.cutTiles, receiver: g('fa_ct_recv'), sign: g('fa_ct_sign'), date: g('fa_ct_date') };
-  }
-  data.history = [...(r.data.history || []), {
-    at: nowISO(), by: session.name,
-    action: 'تعبئة خانات الاستلام والتوقيع داخل جدول الاستمارة الأولى من صفحة المشرفين والمراقبين',
-    note: 'بواسطة: ' + session.name + ' (' + (ROLES[session.role] || '') + ') — تاريخ ووقت الإجراء: ' + fmtDate(nowISO())
-  }];
-  try {
-    const upd = await Store.updateRequest(r.id, { data: JSON.stringify(data) });
+    const upd = await Store.updateRequest(r.id, patch);
     const idx = requests.findIndex(x => x.id === r.id);
     if (idx >= 0) requests[idx] = upd;
-    $$('#forms-as-sent .off-trio input').forEach(i => { i.disabled = true; });
-    const sb = $('#trio-save-btn'); if (sb) sb.classList.add('hidden');
-    const ub = $('#trio-unlock-btn'); if (ub) ub.classList.remove('hidden');
-    toast('تم حفظ خانات الاستلام والتوقيع — اسمك وتاريخ ووقت الإجراء مسجلان في سجل الطلب');
-  } catch (e) { toast('تعذر حفظ الخانات: ' + (e.message || ''), false); }
+    $('#modal').classList.add('hidden');
+    toast('تم حفظ خانات ' + meta.label + ' داخل مربعها الأصلي في الاستمارتين' + (missingSig.length ? ' — تنبيه: لم يُختم التوقيع لعدم وجود توقيع معتمد' : ''));
+    renderView();
+  } catch (e) { toast('تعذر الحفظ: ' + (e.message || ''), false); }
 }
 
 async function saveLab(r, fd) {
@@ -1808,22 +1731,26 @@ async function saveInspection(r, fd) {
 }
 
 async function saveDecision(r, fd) {
-  /* القرار إجراء على الطلب نفسه — لا يُنشئ استمارة جديدة، وتبقى الاستمارتان الأصليتان محفوظتين */
-  if (!CAN.decision(session.role)) { toast('قرار القبول أو الرفض من المشرف فقط', false); return; }
+  /* القرار إجراء على الطلب نفسه — لا يُنشئ استمارة جديدة، وتبقى الاستمارتان الأصليتان بالتوقيعات */
+  if (!CAN.decision(session.role)) { toast('قرار الاعتماد أو الرفض من صلاحية مدير المشروع/المشرف فقط', false); return; }
   const decision = fd.get('decision') || 'approve';
-  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
+  r = freshReq(r);
   const data = { ...r.data };
   data.decision = { decision, comment: fd.get('comment') || '', by: session.name, byRole: ROLES[session.role] || '', at: nowISO() };
   data.history = [...(r.data.history || []), {
     at: nowISO(), by: session.name,
-    action: decision === 'approve' ? 'اعتماد الطلب من المشرف' : 'رفض الطلب من المشرف',
+    action: decision === 'approve' ? 'اعتماد الطلب — الاستمارتان بالتوقيعات الكاملة' : 'رفض الطلب — الاستمارتان بالتوقيعات',
     note: fd.get('comment') || ''
   }];
   try {
-    await Store.updateRequest(r.id, { status: decision === 'approve' ? 'approved' : 'rejected', data: JSON.stringify(data) });
+    const upd = await Store.updateRequest(r.id, { status: decision === 'approve' ? 'approved' : 'rejected', data: JSON.stringify(data) });
+    const idx = requests.findIndex(x => x.id === r.id);
+    if (idx >= 0) requests[idx] = upd;
     $('#modal').classList.add('hidden');
-    toast(decision === 'approve' ? 'تم اعتماد الطلب' : 'تم رفض الطلب');
+    toast(decision === 'approve' ? 'تم اعتماد الطلب — جارِ إنشاء نسخة PDF النهائية للاستمارتين' : 'تم رفض الطلب — جارِ إنشاء نسخة PDF النهائية');
     renderView();
+    // إنشاء نسخة PDF النهائية وحفظها في أرشيف الطلب تلقائيًا بعد اكتمال التوقيعات والقرار
+    try { await generateAndStorePdf(upd); } catch (e) { console.warn('تعذر إنشاء نسخة PDF النهائية', e); }
   } catch (e) { toast('تعذر الحفظ: ' + e.message, false); }
 }
 
@@ -1964,90 +1891,94 @@ async function submitEditRequest(e, id) {
   }
 }
 
-/* الطباعة الرسمية: الاستمارتان الرسميتان في وثيقة واحدة */
-function officialPrintHtml(r) {
-  const d = r.data;
-  const a = d.formA || {}, b = d.formB || {};
-  const attUrl = attachmentUrl(r);
-  const findRow = (arr, id, label) => (arr || []).find(x => x.id === id) || { id, label, checked: false };
-  const pro = (x, withLen) => `<tr><th>${x.checked ? '☑' : '☐'} ${esc(x.label || '')}</th>${withLen ? `<td>${esc(x.length) || '—'}</td>` : ''}<td>${[x.receiver && 'اسم المستلم: ' + esc(x.receiver), x.sign && 'التوقيع: ' + esc(x.sign), x.date && 'التاريخ: ' + esc(x.date)].filter(Boolean).join(' — ') || '—'}</td></tr>`;
-  const chkLine = (opts, sel) => opts.map(o => sel && sel.includes(o) ? '☑ ' + o : '☐ ' + o).join(' — ');
-  const engRow = f => `<tr><th>مهندس المشروع (الاسم/التوقيع/التاريخ)</th><td>${esc((f.engineer || {}).name || '—')} ${(f.engineer || {}).sigUrl ? `<img class="p-sig" src="${esc(f.engineer.sigUrl)}" alt="التوقيع">` : ''} — ${esc((f.engineer || {}).date || '')} ${esc((f.engineer || {}).time || '')}</td></tr>`;
-  const deliverRow = (f, label) => `<tr><th>${label}</th><td>(س) ${esc(f.deliverS || '—')} — (د) ${esc(f.deliverM || '—')} — ${((f.period || []).join('، ')) || '—'}</td></tr>`;
-  const cutSummary = ct => {
-    const on = ((ct || {}).cuts || []).filter(x => x.checked).map(x => x.label);
-    return { label: on.length ? on.join(' / ') : 'كشط / بلاط / إترلوك', checked: on.length > 0, receiver: (ct || {}).receiver, sign: (ct || {}).sign, date: (ct || {}).date };
-  };
-  const sA = a.signs || {}, sB = b.signs || {};
-  return `
-  <div class="print-doc">
-    <div class="print-reqline">الطلب رقم ${esc(d.requestNo || '—')} — ${(STATUS[r.status] || {}).label || ''} — المقاول: ${esc(r.contractorName)}</div>
-    <div class="p-off-head">
-      <div class="p-kg"><span>${OFF.kingdom}</span><span>${OFF.ministry}</span><span>${OFF.amana}</span></div>
-      <img class="p-logo" src="${LOGO_AMANA_DATA}" alt="شعار أمانة الأحساء">
-      <img class="p-logo" src="${LOGO_OFFICE_DATA}" alt="شعار مكتب عبدالكريم المنصور للاستشارات الهندسية">
-    </div>
-    <h3 class="p-off-title">${OFF.f1Title}</h3>
-    <p class="p-addr">${OFF.f1Addr}</p>
-    <table class="print-tbl">
-      <tr><th>اسم الشركة صاحبة الطلب</th><td colspan="3">${esc(a.companyName)}</td></tr>
-      <tr><th>نأمل فحص موقع الحفر الخاص بنا في مدينة</th><td>${esc(a.city)}</td><th>حي</th><td>${esc(a.district)}</td></tr>
-      <tr><th>رقم الترخيص</th><td>${esc(a.licenseNo)}</td><th>رقم المرحلة</th><td>${esc(a.stageNo)}</td></tr>
-      <tr><th>الجهة التابع لها العمل</th><td colspan="3">${esc(a.workEntity)}</td></tr>
-      <tr><th>نوع الخدمة</th><td>${esc(a.serviceType)}</td><th>الطول الكلي للحفر في الترخيص</th><td>${esc(a.totalLength)} م</td></tr>
-      <tr><th>طبيعة العمل</th><td colspan="3">${chkLine(OFF.natureA, a.nature)}</td></tr>
-    </table>
-    <table class="print-tbl">
-      <tr><th colspan="3" class="print-sec">1/ فحص عينة</th></tr>
-      ${OFF.samples.map(([id, label]) => pro(findRow(a.samples, id, label), true)).join('')}
-      <tr><th colspan="3" class="print-sec">2/ فحص درجة الدك للموقع</th></tr>
-      ${OFF.compaction.map(([id, label]) => pro(findRow(a.compaction, id, label), false)).join('')}
-      ${OFF.receipts.map(([id, label]) => pro(findRow(a.receipts, id, label), false)).join('')}
-      <tr><th colspan="3" class="print-sec">5/ استلام كشط / بلاط / إترلوك</th></tr>
-      ${pro(cutSummary(a.cutTiles), false)}
-    </table>
-    <table class="print-tbl">
-      ${engRow(a)}
-      <tr><th>طول الحفر المطلوب اختياره</th><td>${esc(a.deliverLength)} م</td></tr>
-      ${deliverRow(a, 'وقت تسليمها للاستشاري من المقاول')}
-      <tr><th>اسم المستلم</th><td>${esc(sA.receiverName || '—')}${sA.receiverSigUrl ? ` <img class="p-sig" src="${esc(sA.receiverSigUrl)}" alt="توقيع المستلم">` : ''}${sA.receiverDate ? ' — التاريخ: ' + esc(sA.receiverDate) : ''}</td></tr>
-      <tr><th>ملاحظات</th><td>${esc(a.notes)}</td></tr>
-    </table>
-    <h3 class="p-off-title">${OFF.f2Title}</h3>
-    <p class="p-addr">${OFF.f2Addr}</p>
-    <table class="print-tbl">
-      <tr><th>اسم الشركة أو المؤسسة صاحبة الطلب</th><td colspan="3">${esc(b.companyName)}</td></tr>
-      <tr><th>نأمل فحص موقع الحفر الخاص بنا في مدينة</th><td>${esc(b.city)}</td><th>حي</th><td>${esc(b.district)}</td></tr>
-      <tr><th>رقم الترخيص</th><td>${esc(b.licenseNo)}</td><th>رقم المرحلة</th><td>${esc(b.stageNo)}</td></tr>
-      <tr><th>الجهة التابع لها العمل</th><td colspan="3">${esc(b.workEntity)}</td></tr>
-      <tr><th>نوع الخدمة</th><td>${esc(b.serviceType)}</td><th>الطول الكلي للحفر في الترخيص</th><td>${esc(b.totalLength)} م</td></tr>
-      <tr><th>طبيعة العمل</th><td colspan="3">${chkLine(OFF.natureB, b.nature)}</td></tr>
-      ${engRow(b)}
-      ${deliverRow(b, 'وقت تسليمها للاستشاري من المقاول')}
-      <tr><th>أشعار رقم</th><td colspan="3">${esc(b.notificationNo)}</td></tr>
-      <tr><th>ملاحظات</th><td colspan="3">${esc(b.notes)}</td></tr>
-      <tr><th>تاريخ تسليم الشهادة للأمانة</th><td>${esc(b.certDate)}</td><th>اسم المستلم</th><td>${esc(sB.receiverName || '—')}${sB.receiverSigUrl ? ` <img class="p-sig" src="${esc(sB.receiverSigUrl)}" alt="توقيع المستلم">` : ''}${sB.receiverDate ? ' — التاريخ: ' + esc(sB.receiverDate) : ''}</td></tr>
-    </table>
-    <table class="print-tbl">
-      <tr><th>اسم المقاول</th><td>${esc(r.contractorName)}</td><th>رقم المقاول</th><td>${esc(r.contractorNo)}</td></tr>
-      ${d.lab ? `<tr><th>نتيجة الفحص المختبري</th><td colspan="3"><b>${d.lab.result === 'pass' ? 'ناجح / مطابق' : 'غير مطابق'}</b> — الاختبارات: ${esc(d.lab.tests)}</td></tr>` : ''}
-      ${d.inspection ? `<tr><th>حالة الموقع (المعاينة)</th><td colspan="3">${esc(d.inspection.condition)} — ${esc(d.inspection.by)}</td></tr>` : ''}
-      ${d.decision ? `<tr><th>قرار المشرف</th><td colspan="3"><b>${d.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</b> — ${esc(d.decision.by)}</td></tr>` : ''}
-      ${(sA.inspectorName || sA.managerName || sA.receiverName) ? `<tr><th>التوقيعات المعتمدة</th><td colspan="3">المراقب: <b>${esc(sA.inspectorName || '—')}</b>${sA.inspectorSigUrl ? ` <img class="p-sig" src="${esc(sA.inspectorSigUrl)}" alt="توقيع المراقب">` : ''} — مدير المشروع: <b>${esc(sA.managerName || '—')}</b>${sA.managerSigUrl ? ` <img class="p-sig" src="${esc(sA.managerSigUrl)}" alt="توقيع مدير المشروع">` : ''} — المستلم: <b>${esc(sA.receiverName || '—')}</b>${sA.receiverDate ? ' (تاريخه: ' + esc(sA.receiverDate) + ')' : ''}</td></tr>` : ''}
-    </table>
-    <div class="print-att"><b>المرفقات:</b> ملف رخصة الحفر الصادر من منصة بلدي — ${r.attachmentName ? `<a href="${attUrl || '#'}" target="_blank">${esc(r.attachmentName)}</a>` : '—'} (الملف مرفق مع الطلب ولا يُدمج داخل الاستمارة)</div>
-    <p class="print-foot">طُبع من منصة وصل في ${fmtDate(nowISO())}</p>
-    <p class="print-tip">لتنزيل الاستمارتين في ملف PDF واحد: من نافذة الطباعة اختر الوجهة (حفظ كـ PDF).</p>
-  </div>`;
+/* =====================================================================
+   تصدير الاستمارتين الرسميتين إلى PDF نهائي مطابق للنموذج الأصلي
+   ---------------------------------------------------------------------
+   يُبنى PDF بمقاس A4 عمودي (210×297مم) من الاستمارتين نفسهما كما هما:
+   نفس الترويسة وشعارا الأمانة والمكتب، ونفس الخطوط والمربعات والجداول،
+   وكل بيانات المقاول وأسماء المسؤولين وتوقيعاتهم وتواريخهم ونتيجة الاعتماد
+   — دون أي إعادة تصميم. المحتوى يُقسم إلى صفحات A4 بنفس المقاس دون تصغير
+   أو تداخل أو تغيير محاذاة. النسخة النهائية تُحفظ في أرشيف الطلب بعد
+   اكتمال التوقيعات والقرار وترتبط برقم الطلب ورقم تصريح الحفر.
+   ===================================================================== */
+async function exportRequestPdf(r) {
+  if (!(window.html2canvas && window.jspdf)) throw new Error('مكتبات PDF غير محمّلة — تحقق من الاتصال وأعد المحاولة');
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#ffffff';
+  const opts = (r.data && r.data.decision) ? { stamp: decisionStampHtml(r.data.decision) } : {};
+  holder.innerHTML = `<div class="pdf-doc">${officialFormA(r.data.formA, opts)}${officialFormB(r.data.formB, opts)}</div>`;
+  document.body.appendChild(holder);
+  try {
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    const SCALE = 2, PAGE_W = 794, PAGE_H = 1123; // مقاس A4 (210×297مم بدقة 96dpi)
+    let first = true;
+    for (const el of [...holder.querySelectorAll('.official-form')]) {
+      const canvas = await html2canvas(el, { scale: SCALE, backgroundColor: '#ffffff', useCORS: true, logging: false, windowWidth: PAGE_W });
+      const sliceH = PAGE_H * SCALE;
+      const pages = Math.max(1, Math.ceil(canvas.height / sliceH));
+      for (let p = 0; p < pages; p++) {
+        const h = Math.min(sliceH, canvas.height - p * sliceH);
+        const slice = document.createElement('canvas');
+        slice.width = canvas.width; slice.height = h;
+        const sctx = slice.getContext('2d');
+        sctx.fillStyle = '#ffffff'; sctx.fillRect(0, 0, slice.width, slice.height);
+        sctx.drawImage(canvas, 0, p * sliceH, canvas.width, h, 0, 0, canvas.width, h);
+        if (!first) pdf.addPage();
+        first = false;
+        pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+      }
+    }
+    return pdf;
+  } finally { document.body.removeChild(holder); }
+}
+
+function pdfFileName(r) {
+  return ((r.data && r.data.requestNo) || 'wasl-request') + '.pdf';
+}
+
+/* النسخة النهائية: تُحفظ في حاوية المرفقات ويرتبط معرفها ببيانات الطلب داخل الأرشيف */
+async function generateAndStorePdf(r) {
+  const pdf = await exportRequestPdf(r);
+  const blob = pdf.output('blob');
+  const file = new File([blob], pdfFileName(r), { type: 'application/pdf' });
+  const att = await Store.uploadAttachment(file);
+  const fresh = freshReq(r);
+  const data = { ...fresh.data, pdfFileId: att.id, pdfName: att.name, pdfAt: nowISO() };
+  const upd = await Store.updateRequest(r.id, { data: JSON.stringify(data), _keepStatus: true });
+  const idx = requests.findIndex(x => x.id === r.id);
+  if (idx >= 0) requests[idx] = upd;
+  return att;
+}
+
+/* فتح/تنزيل نسخة PDF الطلب: النسخة النهائية المحفوظة في الأرشيف أولاً وإلا التوليد الفوري */
+async function downloadRequestPdf(r, final) {
+  if (MODE === 'appwrite' && r.data && r.data.pdfFileId) {
+    try { window.open(aw.st.getFileDownload(CONFIG.bucketId, r.data.pdfFileId), '_blank'); return; }
+    catch (e) { /* نكمل بالتوليد المحلي */ }
+  }
+  const pdf = await exportRequestPdf(r);
+  const blob = pdf.output('blob');
+  if (final) { try { await generateAndStorePdf(r); } catch (e) { console.warn('تعذر حفظ النسخة النهائية في الأرشيف', e); } }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = pdfFileName(r);
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function handlePrintClick(r) {
+  if (r.data.formA && r.data.formB) {
+    const final = r.status === 'approved' || r.status === 'rejected';
+    downloadRequestPdf(r, final).catch(e => toast('تعذر إنشاء PDF: ' + (e.message || ''), false));
+    return;
+  }
+  buildPrint(r);
 }
 
 /* ----------------------------- الطباعة ------------------------------- */
 function buildPrint(r) {
-  if (r.data.formA && r.data.formB) {
-    $('#print-area').innerHTML = officialPrintHtml(r);
-    window.print();
-    return;
-  }
+  if (r.data.formA && r.data.formB) { handlePrintClick(r); return; }
   const d = r.data;
   const cell = (k, v) => `<tr><th>${k}</th><td>${esc(v) || '—'}</td></tr>`;
   const labRows = d.lab ? `
