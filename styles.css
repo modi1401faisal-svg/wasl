@@ -245,6 +245,7 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
 .off-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid var(--dark);padding-bottom:10px;margin-bottom:12px}
 .off-kingdom{display:flex;flex-direction:column;gap:2px;font-weight:800;color:var(--dark);font-size:.95rem;text-align:right}
 .off-kingdom span:nth-child(3){color:var(--gold);letter-spacing:1px}
+.off-office{height:64px;width:auto;max-width:26%;object-fit:contain;flex:none}
 .off-title{text-align:center;color:var(--dark);font-size:1.15rem;margin:6px 0 2px}
 .off-addr{text-align:center;color:var(--ink);font-weight:700;font-size:.9rem;margin-bottom:10px}
 .off-addr-sm{text-align:center;font-weight:700;font-size:.88rem;margin-bottom:8px;color:var(--ink)}
@@ -317,4 +318,13 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
   .forms-logos{padding:8px 10px}
   .forms-logos .fl-amana{height:54px}
   .forms-logos .fl-office{height:44px;left:6px;max-width:22%}
+  .off-office{height:44px;max-width:30%}
 }
+
+/* الاستمارتان في وضع الاطلاع (صفحة المشرف والمعاينة): نفس الشكل المعبأ دون تعديل */
+.forms-as-sent input:disabled,.forms-as-sent select:disabled,.forms-as-sent textarea:disabled{color:#1c2b33;opacity:1;-webkit-text-fill-color:#1c2b33;background:transparent}
+
+/* ===== حقول الاستلام والتوقيع: مقفلة على المقاول (عرض فقط) وتُفتح للمشرف والمراقبين ===== */
+.off-trio input:disabled{color:#1c2b33;-webkit-text-fill-color:#1c2b33;opacity:1;background:transparent;border-bottom-style:dashed}
+.off-trio input:not(:disabled){background:#fff8ea;border-bottom-color:var(--gold)}
+.trio-edit-box{border-inline-start:4px solid var(--gold)}
