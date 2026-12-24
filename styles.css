@@ -370,3 +370,35 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;
 .pdf-doc .pv-chk{display:inline-block;width:15px;height:15px;border:1.7px solid #2c3a3f;border-radius:3px;background:#fff;vertical-align:-2px;flex:none;position:relative}
 .pdf-doc .pv-chk.on{background:var(--gold);border-color:var(--gold)}
 .pdf-doc .pv-chk.on::after{content:"";position:absolute;inset-inline-start:3.5px;top:1px;width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+
+/* ===================================================================
+   مقياس نسخة الـ PDF — إخضاع المسافات في نسخة الطباعة فقط
+   -------------------------------------------------------------------
+   هذه القواعد تُطبق على نسخة الطباعة المخصصّة لملف PDF فقط
+   (‎.pdf-holder الذي يُبنى ثم يُرسم ويُحذف)، ولا تلمس الاستمارتين
+   المعروضتين في المنصة إطلاقاً — نفس التصميم والمواضع، بمسافات ورقية
+   مضغوطة حتى تخرج كل استمارة في صفحة A4 واحدة (صفحتان للملف).
+   =================================================================== */
+.pdf-holder{font-size:12.5px}
+.pdf-holder .official-form{padding:10px 12px 12px;margin:0;border-radius:8px}
+.pdf-holder .off-head{padding-bottom:6px;margin-bottom:8px;gap:10px}
+.pdf-holder .off-amana{height:54px}
+.pdf-holder .off-office{height:48px}
+.pdf-holder .off-kingdom{font-size:.85rem}
+.pdf-holder .off-title{font-size:1rem;margin:4px 0 2px}
+.pdf-holder .off-addr{font-size:.82rem;margin-bottom:6px}
+.pdf-holder .off-line{line-height:1.75;margin-bottom:2px;font-size:.88rem}
+.pdf-holder .off-nature{padding:5px 10px;margin:6px 0;font-size:.85rem;gap:4px 14px}
+.pdf-holder .tbl-wrap{overflow:visible}
+.pdf-holder .off-tbl{margin:6px 0}
+.pdf-holder .off-tbl td,.pdf-holder .off-tbl th{padding:4px 6px;font-size:.78rem}
+.pdf-holder .off-trio{min-width:240px}
+.pdf-holder .off-trio .off-input,.pdf-holder .off-trio .pv{max-width:96px;min-width:52px}
+.pdf-holder .off-rows{gap:6px;margin-top:8px}
+.pdf-holder .off-row{grid-template-columns:minmax(170px,220px) 1fr;gap:10px}
+.pdf-holder .off-box{padding:6px 10px}
+.pdf-holder .off-frame{padding:7px 10px;margin:8px 0}
+.pdf-holder .off-boxes2{gap:8px}
+.pdf-holder .sig-img-inline{max-width:150px;max-height:52px}
+.pdf-holder .pv-block{padding:5px 8px;margin-top:3px;line-height:1.6;border-radius:6px}
+.pdf-holder .decision-stamp.in-form{margin:8px 0 0;padding:6px 10px;font-size:.8rem;line-height:1.55}
