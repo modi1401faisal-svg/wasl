@@ -38,7 +38,8 @@ const TBL = {
                      في GitHub (مثال: sig-ahmad.png) أو رابط كامل للصورة.
                      المراقب عند دخوله يظهر اسمه وتوقيعه تلقائياً ولا يستطيع
                      اختيار اسم مراقب آخر أو استخدام توقيعه.
-   projectManagers : أسماء مديري المشاريع (قائمة منسدلة بالاستمارتين)
+   projectManagers : أسماء مديري المشاريع (قائمة منسدلة بالاستمارتين — ويمكن
+                     ربط كل اسم بتوقيعه: { name: 'م. خالد', signature: 'sig-mgr.png' })
    receivers       : أسماء المستلمين (قائمة منسدلة بالاستمارتين — ويمكن
                      ربط كل اسم بتوقيعه بنفس طريقة المراقبين)
    contractors     : أسماء المقاولين الجدد — تُستخدم لإنشاء حساباتهم وصفحاتهم
@@ -69,6 +70,7 @@ const linkedSig  = (list, name) => {
 };
 const inspectorSigUrl = name => linkedSig(NAMES.inspectors, name);
 const receiverSigUrl  = name => linkedSig(NAMES.receivers, name);
+const managerSigUrl   = name => linkedSig(NAMES.projectManagers, name);
 function nameOptions(list, placeholder, selected) {
   const names = (list || []).map(personName).filter(Boolean);
   return `<option value=""${selected ? '' : ' selected'}>${esc(placeholder || '—')}</option>`
@@ -146,6 +148,65 @@ function seedLocal() {
     writeLS(LS.users, users);
   }
   if (!readLS(LS.requests, null)) writeLS(LS.requests, []);
+}
+
+/* =====================================================================
+   حماية حقول الاستلام والتوقيع — من مستوى الكتابة (وليس الواجهة فقط)
+   ---------------------------------------------------------------------
+   الحقول المخولية: formA/formB.signs (اسم المستلم وتوقيعه واسم مدير المشروع
+   وتوقيعه وتاريخ التوقيع وتوقيعات المراقبين) + formA/formB.engineer (ختم
+   المهندس) + حقول (اسم المستلم/التوقيع/التاريخ) في صفوف جداول الاستمارتين.
+   القاعدة: أي حفظ أو تعديل يصدر من حساب المقاول يُحذف منها قبل وصوله إلى
+   قاعدة البيانات، وعند أي تحديث يُعاد بناؤها من الصف المحفوظ في قاعدة
+   البيانات نفسها — فلا يستطيع المقاول تعبئتها أو تعديلها أو إفراغها بأي وسيلة
+   عبر التطبيق، حتى لو تغيّر الكود أو فُحصت الحقول يدوياً في المتصفح.
+   ===================================================================== */
+const SIGN_ROW_KEYS = ['samples', 'compaction', 'receipts'];
+const _stripRowSigns = row => {
+  if (!row) return row;
+  delete row.receiver; delete row.sign; delete row.date;
+  return row;
+};
+function stripSignData(dataObj) {
+  ['formA', 'formB'].forEach(fk => {
+    const f = dataObj && dataObj[fk];
+    if (!f) return;
+    delete f.signs; delete f.engineer;
+    SIGN_ROW_KEYS.forEach(rk => (f[rk] || []).forEach(_stripRowSigns));
+    if (f.cutTiles) { delete f.cutTiles.receiver; delete f.cutTiles.sign; delete f.cutTiles.date; }
+  });
+  return dataObj;
+}
+function extractSignData(dataObj) {
+  if (!dataObj) return { formA: null, formB: null };
+  const pickRow = r => r ? { receiver: r.receiver || '', sign: r.sign || '', date: r.date || '' } : r;
+  const pickForm = f => !f ? null : {
+    signs: f.signs ? JSON.parse(JSON.stringify(f.signs)) : null,
+    engineer: f.engineer ? JSON.parse(JSON.stringify(f.engineer)) : null,
+    samples: (f.samples || []).map(pickRow),
+    compaction: (f.compaction || []).map(pickRow),
+    receipts: (f.receipts || []).map(pickRow),
+    cutTiles: f.cutTiles ? { receiver: f.cutTiles.receiver || '', sign: f.cutTiles.sign || '', date: f.cutTiles.date || '' } : null
+  };
+  return { formA: pickForm(dataObj.formA), formB: pickForm(dataObj.formB) };
+}
+function mergeSignData(newData, signData) {
+  if (!signData) return newData;
+  ['formA', 'formB'].forEach(fk => {
+    const s = signData[fk], f = newData[fk];
+    if (!s || !f) return;
+    if (s.signs) f.signs = s.signs;
+    if (s.engineer) f.engineer = s.engineer;
+    SIGN_ROW_KEYS.forEach(rk => (s[rk] || []).forEach((row, i) => {
+      if (f[rk] && f[rk][i] && (row.receiver || row.sign || row.date)) {
+        f[rk][i].receiver = row.receiver; f[rk][i].sign = row.sign; f[rk][i].date = row.date;
+      }
+    }));
+    if (s.cutTiles && f.cutTiles && (s.cutTiles.receiver || s.cutTiles.sign || s.cutTiles.date)) {
+      f.cutTiles.receiver = s.cutTiles.receiver; f.cutTiles.sign = s.cutTiles.sign; f.cutTiles.date = s.cutTiles.date;
+    }
+  });
+  return newData;
 }
 
 /* --------------------------- طبقة التخزين ---------------------------- */
@@ -231,6 +292,10 @@ const Store = {
   },
 
   async createRequest(doc) {
+    /* بوابة الحماية: حفظ المقاول لا يحمل حقول الاستلام والتوقيع إطلاقاً */
+    if (session && session.role === 'contractor' && doc && doc.data) {
+      try { doc = { ...doc, data: JSON.stringify(stripSignData(JSON.parse(doc.data))) }; } catch (e) {}
+    }
     if (MODE === 'appwrite') {
       const res = aw.api === 'rows'
         ? await aw.db.createRow({ databaseId: CONFIG.databaseId, tableId: TBL.requests, rowId: aw.ID.unique(), data: doc })
@@ -245,6 +310,27 @@ const Store = {
   },
 
   async updateRequest(id, patch) {
+    /* بوابة الحماية: أي تعديل من المقاول يُعاد بناء حقول الاستلام والتوقيع فيه
+       من الصف المحفوظ في قاعدة البيانات نفسها — مهما كانت القيم في جهازه */
+    if (session && session.role === 'contractor' && patch && patch.data) {
+      let oldData = null;
+      try {
+        const all = await this.listRequests();
+        const hit = all.find(x => x.id === id);
+        if (hit) oldData = hit.data;
+      } catch (e) { /* نحاول من نسخة الجلسة */ }
+      if (!oldData && typeof requests !== 'undefined') {
+        const mem = requests.find(x => x.id === id);
+        if (mem) oldData = mem.data;
+      }
+      if (!oldData) throw new Error('تعذر التحقق من التوقيعات المحفوظة في قاعدة البيانات — تأكد من الاتصال ثم أعد المحاولة');
+      let safeData;
+      try {
+        safeData = stripSignData(JSON.parse(patch.data));
+        mergeSignData(safeData, extractSignData(oldData));
+      } catch (e) { throw new Error('تعذر تجهيز التعديل — أعد المحاولة'); }
+      patch = { ...patch, data: JSON.stringify(safeData) };
+    }
     if (MODE === 'appwrite') {
       const res = aw.api === 'rows'
         ? await aw.db.updateRow({ databaseId: CONFIG.databaseId, tableId: TBL.requests, rowId: id, data: patch })
@@ -449,17 +535,16 @@ const OFF = {
 const offHead = () => `
   <div class="off-head">
     <div class="off-kingdom"><span>${OFF.kingdom}</span><span>${OFF.ministry}</span><span>${OFF.amana}</span></div>
-    <div class="logo-mark sm"></div>
+    <img class="off-office" src="${LOGO_OFFICE_DATA}" alt="شعار مكتب عبدالكريم المنصور للاستشارات الهندسية">
   </div>`;
 
-/* شعار الأمانة أعلى الاستمارتين بالوسط + شعار مكتب عبدالكريم المنصور أعلى اليسار
+/* شعار الأمانة في الوسط أعلى الاستمارتين + شعار مكتب عبدالكريم المنصور أعلى يسار كل استمارة
    الشعاران مدمجان داخل هذا الملف (base64) — لا حاجة لرفع ملفات صور منفصلة */
 const LOGO_AMANA_DATA = "data:image/jpeg;base64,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";
 const LOGO_OFFICE_DATA = "data:image/jpeg;base64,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";
 const formsLogosHtml = () => `
   <div class="forms-logos">
     <img class="fl-amana" src="${LOGO_AMANA_DATA}" alt="شعار أمانة الأحساء">
-    <img class="fl-office" src="${LOGO_OFFICE_DATA}" alt="شعار مكتب عبدالكريم المنصور للاستشارات الهندسية">
   </div>`;
 
 /* قوائم الأسماء المنسدلة بالاستمارتين (المراقب / مدير المشروع / المستلم) —
@@ -473,6 +558,7 @@ function offSignsShape(s) {
       <div><span class="off-label">اسم المراقب:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.inspectors, 'يُضاف من صفحة المشرف', s.inspectorName)}</select></div>
       <div><span class="off-label">توقيع المراقب:</span>${s.inspectorSigUrl ? `<img class="sig-img-inline" src="${esc(s.inspectorSigUrl)}" alt="توقيع المراقب">` : '<span class="eng-pending">—</span>'}</div>
       <div><span class="off-label">اسم مدير المشروع:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.projectManagers, 'يُضاف من صفحة المشرف', s.managerName)}</select></div>
+      <div><span class="off-label">توقيع مدير المشروع:</span>${s.managerSigUrl ? `<img class="sig-img-inline" src="${esc(s.managerSigUrl)}" alt="توقيع مدير المشروع">` : '<span class="eng-pending">—</span>'}</div>
       <div><span class="off-label">اسم المستلم:</span><select class="off-input off-sm" disabled>${nameOptions(NAMES.receivers, 'يُضاف من صفحة المشرف', s.receiverName)}</select></div>
       <div><span class="off-label">توقيع المستلم:</span>${s.receiverSigUrl ? `<img class="sig-img-inline" src="${esc(s.receiverSigUrl)}" alt="توقيع المستلم">` : '<span class="eng-pending">—</span>'}</div>
       <div><span class="off-label">تاريخ التوقيع:</span><b>${s.receiverDate ? esc(s.receiverDate) : '—'}</b></div>
@@ -503,13 +589,15 @@ const offReceiverBox = rcv => {
   </div>`;
 };
 
-function offTrio(prefix, v, dis) {
+/* خانات الاستلام والتوقيع (اسم المستلم/التوقيع/التاريخ) — مقفلة على المقاول في كل الشاشات:
+   تظهر له للعرض فقط بقيمها المحفوظة، وتُعبأ وتُوقّع من صفحة المشرف فقط
+   (للمشرف والمراقبين المعتمدين) مع تسجيل اسم الدخول وتاريخ ووقت الإجراء */
+function offTrio(prefix, v) {
   v = v || {};
-  const d = dis ? 'disabled' : '';
   return `<td class="off-trio">
-    <span class="off-label">اسم المستلم:</span><input name="${prefix}_recv" class="off-input off-xs" value="${esc(v.receiver || '')}" ${d}>
-    <span class="off-label">التوقيع:</span><input name="${prefix}_sign" class="off-input off-xs" value="${esc(v.sign || '')}" ${d}>
-    <span class="off-label">التاريخ:</span><input name="${prefix}_date" type="date" class="off-input off-xs" value="${esc(v.date || '')}" ${d}>
+    <span class="off-label">اسم المستلم:</span><input name="${prefix}_recv" class="off-input off-xs" value="${esc(v.receiver || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
+    <span class="off-label">التوقيع:</span><input name="${prefix}_sign" class="off-input off-xs" value="${esc(v.sign || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
+    <span class="off-label">التاريخ:</span><input name="${prefix}_date" type="date" class="off-input off-xs" value="${esc(v.date || '')}" disabled title="تُعبأ من صفحة المشرف فقط">
   </td>`;
 }
 
@@ -698,7 +786,7 @@ function wireOfficialForm(form, previewBox, existingUrl, existingName) {
       const toggles = $$('.row-toggle', tr);
       if (!toggles.length) return;
       const on = toggles.some(t => t.checked);
-      $$('input:not(.row-toggle)', tr).forEach(i => i.disabled = !on);
+      $$('input:not(.row-toggle)', tr).forEach(i => { if (!i.closest('.off-trio')) i.disabled = !on; });
     });
   };
   $$('.row-toggle', form).forEach(t => t.addEventListener('change', syncAll));
@@ -782,6 +870,7 @@ function previewNewRequest() {
     data: { requestNo: '(يُصدَر الرقم الموحد عند الحفظ)', formA, formB, history: [] }
   }, true);
   $('#modal').classList.remove('hidden');
+  lockFormsAsSent();
   const pb = $('#print-btn');
   if (pb) pb.onclick = () => toast('الطباعة والتنزيل متاحة بعد حفظ الطلب', false);
 }
@@ -1032,6 +1121,10 @@ function bindView() {
 }
 
 /* --------------------- نافذة التفاصيل والإجراءات --------------------- */
+/* أحدث نسخة من الطلب داخل الجلسة — حتى لا يفقد الحفظ المتسلسل في نفس النافذة
+   تحديثاً سابقاً (مثال: تعبئة خانات الاستلام ثم تسجيل قرار المشرف) */
+const freshReq = r => requests.find(x => x.id === r.id) || r;
+
 function actionFormHtml(r) {
   if (session.role === 'lab' && r.status === 'new') {
     return `
@@ -1160,92 +1253,11 @@ function officialDetailHtml(r, previewMode) {
   const a = d.formA || {}, b = d.formB || {};
   const st = STATUS[r.status] || {};
   const showRound = r.status !== 'new' && !previewMode;
-  const rowLine = (x, withLen) => x && x.checked ? `
-    <tr><td><b>☑ ${esc(x.label || '')}</b></td>${withLen ? `<td>${esc(x.length) || '—'}</td>` : ''}<td>${[x.receiver && 'اسم المستلم: ' + esc(x.receiver), x.sign && 'التوقيع: ' + esc(x.sign), x.date && 'التاريخ: ' + esc(x.date)].filter(Boolean).join(' — ') || '—'}</td></tr>`
-    : `<tr><td>☐ ${esc((x && x.label) || '')}</td>${withLen ? '<td>—</td>' : ''}<td>—</td></tr>`;
-  const findRow = (arr, id, label) => (arr || []).find(x => x.id === id) || { id, label, checked: false };
-  const chkLine = (opts, sel) => opts.map(o => sel && sel.includes(o) ? `<span class="chk-on">☑ ${o}</span>` : `<span class="chk-off">☐ ${o}</span>`).join(' ');
-  const engStamp = eng => eng && eng.name ? `${esc(eng.name)} — ${esc(eng.date || '')}${eng.time ? ' — ' + esc(eng.time) : ''}` : OFF.engPending;
-  const deliverLine = f => `(س) ${esc(f.deliverS || '—')} — (د) ${esc(f.deliverM || '—')} — ${((f.period || []).join('، ')) || '—'}`;
-  const sigImgOf = eng => eng && eng.sigUrl ? `<img class="sig-img-inline" src="${esc(eng.sigUrl)}" alt="توقيع مهندس المشروع">` : '';
-  const cutSummary = ct => {
-    const on = ((ct || {}).cuts || []).filter(x => x.checked).map(x => x.label);
-    return { label: on.length ? on.join(' / ') : 'كشط / بلاط / إترلوك', checked: on.length > 0, receiver: (ct || {}).receiver, sign: (ct || {}).sign, date: (ct || {}).date };
-  };
-  const formABlock = `
-    <div class="subcard off-block">
-      <div class="off-head"><div class="off-kingdom"><span>${OFF.kingdom}</span><span>${OFF.ministry}</span><span>${OFF.amana}</span></div></div>
-      <h4>${OFF.f1Title}</h4>
-      <p class="off-addr-sm">${OFF.f1Addr}</p>
-      <div class="kv-grid">${[
-        ['اسم الشركة صاحبة الطلب', esc(a.companyName)],
-        ['نأمل فحص موقع الحفر الخاص بنا في مدينة', esc(a.city)],
-        ['حي', esc(a.district)],
-        ['رقم الترخيص', esc(a.licenseNo)],
-        ['رقم المرحلة', esc(a.stageNo)],
-        ['الجهة التابع لها العمل', esc(a.workEntity)],
-        ['نوع الخدمة', esc(a.serviceType)],
-        ['الطول الكلي للحفر في الترخيص', a.totalLength ? esc(a.totalLength) + ' م' : '']
-      ].filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}</div>
-      <p><b>طبيعة العمل :</b> ${chkLine(OFF.natureA, a.nature)}</p>
-      <div class="tbl-wrap"><table class="tbl off-detail-tbl">
-        <thead><tr><th>البيان</th><th>الطول</th><th>الاستلام</th></tr></thead>
-        <tbody>
-          <tr><td colspan="3" class="sec">1/ فحص عينة</td></tr>
-          ${OFF.samples.map(([id, label]) => rowLine(findRow(a.samples, id, label), true)).join('')}
-          <tr><td colspan="3" class="sec">2/ فحص درجة الدك للموقع</td></tr>
-          ${OFF.compaction.map(([id, label]) => rowLine(findRow(a.compaction, id, label), false)).join('')}
-          ${OFF.receipts.map(([id, label]) => rowLine(findRow(a.receipts, id, label), false)).join('')}
-          <tr><td colspan="3" class="sec">5/ استلام كشط / بلاط / إترلوك</td></tr>
-          ${rowLine(cutSummary(a.cutTiles), false)}
-        </tbody>
-      </table></div>
-      <div class="kv-grid">${[
-        ['مهندس المشروع (الاسم/التاريخ)', engStamp(a.engineer)],
-        ['طول الحفر المطلوب اختياره', a.deliverLength ? esc(a.deliverLength) + ' م' : ''],
-        ['وقت تسليمها للاستشاري من المقاول', deliverLine(a)],
-        ['اسم المراقب المعتمد', (a.signs || {}).inspectorName],
-        ['اسم مدير المشروع', (a.signs || {}).managerName],
-        ['اسم المستلم', (a.signs || {}).receiverName || OFF.receiver],
-        ['تاريخ توقيع المستلم', (a.signs || {}).receiverDate],
-        ['ملاحظات', esc(a.notes)]
-      ].filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}
-      ${sigImgOf(a.engineer)}
-      ${(a.signs || {}).inspectorSigUrl ? `<img class="sig-img-inline" src="${esc(a.signs.inspectorSigUrl)}" alt="توقيع المراقب المعتمد">` : ''}
-      ${(a.signs || {}).receiverSigUrl ? `<img class="sig-img-inline" src="${esc(a.signs.receiverSigUrl)}" alt="توقيع المستلم">` : ''}
-      </div>
-    </div>`;
-  const formBBlock = `
-    <div class="subcard off-block">
-      <div class="off-head"><div class="off-kingdom"><span>${OFF.kingdom}</span><span>${OFF.ministry}</span><span>${OFF.amana}</span></div></div>
-      <h4>${OFF.f2Title}</h4>
-      <p class="off-addr-sm">${OFF.f2Addr}</p>
-      <div class="kv-grid">${[
-        ['اسم الشركة أو المؤسسة صاحبة الطلب', esc(b.companyName)],
-        ['نأمل فحص موقع الحفر الخاص بنا في مدينة', esc(b.city)],
-        ['حي', esc(b.district)],
-        ['رقم الترخيص', esc(b.licenseNo)],
-        ['رقم المرحلة', esc(b.stageNo)],
-        ['الجهة التابع لها العمل', esc(b.workEntity)],
-        ['نوع الخدمة', esc(b.serviceType)],
-        ['الطول الكلي للحفر في الترخيص', b.totalLength ? esc(b.totalLength) + ' م' : '']
-      ].filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}</div>
-      <p><b>طبيعة العمل:</b> ${chkLine(OFF.natureB, b.nature)}</p>
-      <div class="kv-grid">${[
-        ['مهندس المشروع (الاسم/التاريخ)', engStamp(b.engineer)],
-        ['وقت تسليمها للاستشاري من المقاول', deliverLine(b)],
-        ['أشعار رقم', esc(b.notificationNo)],
-        ['ملاحظات', esc(b.notes)],
-        ['تاريخ تسليم الشهادة للأمانة', esc(b.certDate)],
-        ['اسم المراقب المعتمد', (b.signs || {}).inspectorName],
-        ['اسم مدير المشروع', (b.signs || {}).managerName],
-        ['اسم المستلم', (b.signs || {}).receiverName || OFF.receiver],
-        ['تاريخ توقيع المستلم', (b.signs || {}).receiverDate]
-      ].filter(p => p[1]).map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join('')}
-      ${sigImgOf(b.engineer)}
-      ${(b.signs || {}).inspectorSigUrl ? `<img class="sig-img-inline" src="${esc(b.signs.inspectorSigUrl)}" alt="توقيع المراقب المعتمد">` : ''}
-      ${(b.signs || {}).receiverSigUrl ? `<img class="sig-img-inline" src="${esc(b.signs.receiverSigUrl)}" alt="توقيع المستلم">` : ''}
-      </div>
+  /* الاستمارتان تنتقلان كما هما بالضبط — نفس الشكل ونفس الحقول والقيم المعبأة من المقاول دون أي تغيير */
+  const formsAsSent = `
+    <div class="forms-as-sent" id="forms-as-sent">
+      ${officialFormA(a)}
+      ${officialFormB(b)}
     </div>`;
   return `
     <div class="status-line">
@@ -1253,8 +1265,8 @@ function officialDetailHtml(r, previewMode) {
       <span class="muted">رقم الطلب: <b>${esc(d.requestNo || '—')}</b> — رقم التصريح: <b>${esc(permitOf(r)) || '—'}</b> — أُرسل في ${fmtDate(r.createdAt)}</span>
     </div>
     ${formsLogosHtml()}
-    ${formABlock}
-    ${formBBlock}
+    ${formsAsSent}
+    ${(!previewMode && (session.role === 'supervisor' || session.role === 'inspector')) ? trioEditBoxHtml() : ''}
     ${labBlock(d, showRound)}${inspBlock(d, showRound)}${decBlock(d, showRound)}
     ${histBlock(d)}
     ${attBlockRaw(r)}
@@ -1365,12 +1377,18 @@ function detailHtml(r) {
     <div class="form-actions"><button id="print-btn" class="btn primary" type="button">طباعة النموذج</button></div>`;
 }
 
+/* قفل الاستمارتين المعروضتين في نافذة التفاصيل للاطلاع فقط — نفس الشكل دون أي تعديل */
+function lockFormsAsSent() {
+  $$('#forms-as-sent input, #forms-as-sent select, #forms-as-sent textarea').forEach(el => { el.disabled = true; });
+}
+
 function openRequest(id) {
   const r = requests.find(x => x.id === id);
   if (!r) return;
   $('#modal-title').textContent = 'تفاصيل الطلب — ' + typeLabel(r);
   $('#modal-body').innerHTML = detailHtml(r);
   $('#modal').classList.remove('hidden');
+  lockFormsAsSent();
   $('#print-btn').onclick = () => buildPrint(r);
   if (session.role === 'inspector') initSigSlot();
   // لوحة التوقيعات المعتمدة على الاستمارتين — في صفحة المشرف فقط (للمشرف والمراقب)
@@ -1378,6 +1396,16 @@ function openRequest(id) {
     initSignPanel();
     const sf = $('#sign-form');
     if (sf) sf.onsubmit = e => { e.preventDefault(); saveSignatures(r, new FormData(sf)); };
+    // خانات الاستلام والتوقيع داخل الجدول: تُفتح للتحرير للمشرف والمراقبين فقط
+    const ub = $('#trio-unlock-btn');
+    if (ub) ub.onclick = () => {
+      $$('#forms-as-sent .off-trio input').forEach(i => { i.disabled = false; });
+      const sb = $('#trio-save-btn'); if (sb) sb.classList.remove('hidden');
+      ub.classList.add('hidden');
+      toast('فُتحت خانات الاستلام والتوقيع للتحرير — لا تنسَ الضغط على (حفظ خانات الاستلام والتوقيع)');
+    };
+    const tsb = $('#trio-save-btn');
+    if (tsb) tsb.onclick = () => saveRowSigns(r);
   }
   const af = $('#act-form');
   if (af) af.onsubmit = e => {
@@ -1417,6 +1445,8 @@ function signPanelHtml(r) {
       <div class="field"><label>توقيع المراقب (يظهر تلقائياً مرتبطاً بالاسم المعتمد)</label>
         <div id="sg-insp-sig" class="sg-sig-box"><span class="muted">جارِ تحميل التوقيع…</span></div></div>
       <div class="field"><label>اسم مدير المشروع</label>${mgrField}</div>
+      <div class="field"><label>توقيع مدير المشروع (يظهر تلقائياً إن كان مرتبطاً باسمه في قائمة الأسماء المعتمدة)</label>
+        <div id="sg-mgr-sig" class="sg-sig-box"><span class="muted">—</span></div></div>
       <div class="field"><label>اسم المستلم</label>${rcvField}</div>
       <div class="field"><label>توقيع المستلم (يظهر تلقائياً إن كان مرتبطاً باسمه)</label>
         <div id="sg-rcv-sig" class="sg-sig-box"><span class="muted">—</span></div></div>
@@ -1497,10 +1527,16 @@ async function initSignPanel() {
     const rUrl = receiverSigUrl(rn);
     const rBox = $('#sg-rcv-sig');
     if (rBox) rBox.innerHTML = rUrl ? `<img class="sig-img" src="${esc(rUrl)}" alt="توقيع المستلم">` : '<span class="muted">—</span>';
+    const mEl = $('#sg-mgr');
+    const mn = mEl ? (mEl.value || '').trim() : '';
+    const mUrl = managerSigUrl(mn);
+    const mBox = $('#sg-mgr-sig');
+    if (mBox) mBox.innerHTML = mUrl ? `<img class="sig-img" src="${esc(mUrl)}" alt="توقيع مدير المشروع">` : '<span class="muted">—</span>';
   };
-  const sel = $('#sg-insp'), rcv = $('#sg-rcv');
+  const sel = $('#sg-insp'), rcv = $('#sg-rcv'), mgr = $('#sg-mgr');
   if (sel) { sel.addEventListener('change', upd); sel.addEventListener('input', upd); }
   if (rcv) { rcv.addEventListener('change', upd); rcv.addEventListener('input', upd); }
+  if (mgr) { mgr.addEventListener('change', upd); mgr.addEventListener('input', upd); }
   upd();
 }
 
@@ -1513,6 +1549,7 @@ async function saveSignatures(r, fd) {
     toast('لا يمكن التوقيع باسم مراقب آخر — التوقيع مرتبط بحساب دخولك', false); return;
   }
   const sig = (signSig && signSig.url) ? signSig : (inspectorSig && inspectorSig.url ? inspectorSig : null);
+  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
   const data = { ...r.data };
   const time = new Date().toTimeString().slice(0, 5);
   const mkSigns = (old, date) => ({
@@ -1520,6 +1557,7 @@ async function saveSignatures(r, fd) {
     inspectorSigId: sig ? (sig.id || '') : ((old || {}).inspectorSigId || ''),
     inspectorSigUrl: sig ? sig.url : ((old || {}).inspectorSigUrl || ''),
     managerName: g('sg_manager'),
+    managerSigUrl: managerSigUrl(g('sg_manager')) || ((old || {}).managerSigUrl || ''),
     receiverName: g('sg_receiver'),
     receiverSigUrl: receiverSigUrl(g('sg_receiver')) || ((old || {}).receiverSigUrl || ''),
     receiverDate: date || ((old || {}).receiverDate || ''),
@@ -1537,9 +1575,11 @@ async function saveSignatures(r, fd) {
   data.history = [...(r.data.history || []), {
     at: nowISO(), by: session.name,
     action: 'إدخال اسم المراقب وتوقيعه على الاستمارتين من صفحة المشرف',
-    note: 'المراقب: ' + inspName
+    note: 'بواسطة: ' + session.name + ' (' + (ROLES[session.role] || '') + ')'
+      + ' — المراقب: ' + inspName
       + (g('sg_manager') ? ' — مدير المشروع: ' + g('sg_manager') : '')
       + (g('sg_receiver') ? ' — المستلم: ' + g('sg_receiver') : '')
+      + ' — تاريخ ووقت الإجراء: ' + fmtDate(nowISO())
   }];
   try {
     await Store.updateRequest(r.id, { data: JSON.stringify(data) });
@@ -1549,7 +1589,60 @@ async function saveSignatures(r, fd) {
   } catch (e) { toast('تعذر حفظ التوقيعات: ' + (e.message || ''), false); }
 }
 
+/* ---------- خانات الاستلام والتوقيع داخل جداول الاستمارتين (صفحة المشرف) ---------- */
+function trioEditBoxHtml() {
+  return `
+  <div class="subcard trio-edit-box" id="trio-edit-box">
+    <h4>خانات الاستلام والتوقيع داخل جدول الاستمارة الأولى — للمشرف والمراقبين المعتمدين فقط</h4>
+    <p class="muted">اسم المستلم وتوقيعه وتاريخ الاستلام لكل مرحلة لا يعبأها المقاول ولا يعدّلها — تُدار من هنا فقط، ويُسجل اسم الدخول وتاريخ ووقت الإجراء في سجل الطلب.</p>
+    <div class="form-actions">
+      <button type="button" id="trio-unlock-btn" class="btn ghost sm-btn">فتح الخانات للتحرير (للمشرف والمراقبين)</button>
+      <button type="button" id="trio-save-btn" class="btn primary sm-btn hidden">حفظ خانات الاستلام والتوقيع</button>
+    </div>
+  </div>`;
+}
+
+async function saveRowSigns(r) {
+  if (!r || !(session.role === 'supervisor' || session.role === 'inspector')) {
+    toast('تعبئة خانات الاستلام والتوقيع من صفحة المشرف فقط', false); return;
+  }
+  const box = document.querySelector('#forms-as-sent');
+  if (!box) return;
+  const g = k => { const el = box.querySelector(`[name="${k}"]`); return el ? String(el.value || '').trim() : ''; };
+  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
+  const data = { ...r.data };
+  if (data.formA) {
+    data.formA = { ...data.formA };
+    const updRows = (arr, pfx) => (arr || []).map(row => {
+      const c = { ...row };
+      c.receiver = g(pfx + row.id + '_recv');
+      c.sign = g(pfx + row.id + '_sign');
+      c.date = g(pfx + row.id + '_date');
+      return c;
+    });
+    data.formA.samples = updRows(data.formA.samples, 'fa_sample_');
+    data.formA.compaction = updRows(data.formA.compaction, 'fa_dk_');
+    data.formA.receipts = updRows(data.formA.receipts, 'fa_rc_');
+    if (data.formA.cutTiles) data.formA.cutTiles = { ...data.formA.cutTiles, receiver: g('fa_ct_recv'), sign: g('fa_ct_sign'), date: g('fa_ct_date') };
+  }
+  data.history = [...(r.data.history || []), {
+    at: nowISO(), by: session.name,
+    action: 'تعبئة خانات الاستلام والتوقيع داخل جدول الاستمارة الأولى من صفحة المشرف',
+    note: 'بواسطة: ' + session.name + ' (' + (ROLES[session.role] || '') + ') — تاريخ ووقت الإجراء: ' + fmtDate(nowISO())
+  }];
+  try {
+    const upd = await Store.updateRequest(r.id, { data: JSON.stringify(data) });
+    const idx = requests.findIndex(x => x.id === r.id);
+    if (idx >= 0) requests[idx] = upd;
+    $$('#forms-as-sent .off-trio input').forEach(i => { i.disabled = true; });
+    const sb = $('#trio-save-btn'); if (sb) sb.classList.add('hidden');
+    const ub = $('#trio-unlock-btn'); if (ub) ub.classList.remove('hidden');
+    toast('تم حفظ خانات الاستلام والتوقيع — اسمك وتاريخ ووقت الإجراء مسجلان في سجل الطلب');
+  } catch (e) { toast('تعذر حفظ الخانات: ' + (e.message || ''), false); }
+}
+
 async function saveLab(r, fd) {
+  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
   const data = { ...r.data };
   data.lab = {
     tests: fd.get('tests') || '', result: fd.get('result') || 'pass', tech: fd.get('tech') || '',
@@ -1569,6 +1662,7 @@ async function saveLab(r, fd) {
 
 async function saveInspection(r, fd) {
   if (!inspectorSig) { toast('يرجى اعتماد توقيعك أولاً — ارسم توقيعك ثم اضغط (اعتماد التوقيع وحفظه لحسابي)', false); return; }
+  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
   const data = { ...r.data };
   data.inspection = {
     condition: fd.get('condition') || '', by: session.name,
@@ -1592,6 +1686,7 @@ async function saveInspection(r, fd) {
 
 async function saveDecision(r, fd) {
   const decision = fd.get('decision') || 'approve';
+  r = freshReq(r); // أحدث نسخة من الطلب — الحفظ المتسلسل في نفس النافذة لا يفقد تحديثات سابقة
   const data = { ...r.data };
   data.decision = { decision, comment: fd.get('comment') || '', by: session.name, at: nowISO() };
   data.history = [...(r.data.history || []), {
@@ -1711,9 +1806,11 @@ async function submitEditRequest(e, id) {
         return;
       }
       const off = collectOfficial(fd);
-      off.formA.engineer = r.data.formA.engineer || null;
-      off.formB.engineer = r.data.formB.engineer || null;
-      data.formA = off.formA; data.formB = off.formB;
+      /* حقول الاستلام والتوقيع (الأسماء والتواقيع والتواريخ) وتوقيع المهندس تُعاد
+         من الطلب المحفوظ في قاعدة البيانات — تعديل المقاول وإعادة إرساله لا يمسها */
+      const signKeep = extractSignData(r.data);
+      data.formA = mergeSignData(off.formA, { formA: signKeep.formA });
+      data.formB = mergeSignData(off.formB, { formB: signKeep.formB });
     } else {
       const g = k => { const v = fd.get(k); return v ? String(v) : ''; };
       data.permitNo = g('permitNo'); data.permitDate = g('permitDate');
@@ -1812,7 +1909,7 @@ function officialPrintHtml(r) {
       ${d.lab ? `<tr><th>نتيجة الفحص المختبري</th><td colspan="3"><b>${d.lab.result === 'pass' ? 'ناجح / مطابق' : 'غير مطابق'}</b> — الاختبارات: ${esc(d.lab.tests)}</td></tr>` : ''}
       ${d.inspection ? `<tr><th>حالة الموقع (المعاينة)</th><td colspan="3">${esc(d.inspection.condition)} — ${esc(d.inspection.by)}</td></tr>` : ''}
       ${d.decision ? `<tr><th>قرار المشرف</th><td colspan="3"><b>${d.decision.decision === 'approve' ? 'معتمد' : 'مرفوض'}</b> — ${esc(d.decision.by)}</td></tr>` : ''}
-      ${(sA.inspectorName || sA.managerName || sA.receiverName) ? `<tr><th>التوقيعات المعتمدة</th><td colspan="3">المراقب: <b>${esc(sA.inspectorName || '—')}</b>${sA.inspectorSigUrl ? ` <img class="p-sig" src="${esc(sA.inspectorSigUrl)}" alt="توقيع المراقب">` : ''} — مدير المشروع: <b>${esc(sA.managerName || '—')}</b> — المستلم: <b>${esc(sA.receiverName || '—')}</b>${sA.receiverDate ? ' (تاريخه: ' + esc(sA.receiverDate) + ')' : ''}</td></tr>` : ''}
+      ${(sA.inspectorName || sA.managerName || sA.receiverName) ? `<tr><th>التوقيعات المعتمدة</th><td colspan="3">المراقب: <b>${esc(sA.inspectorName || '—')}</b>${sA.inspectorSigUrl ? ` <img class="p-sig" src="${esc(sA.inspectorSigUrl)}" alt="توقيع المراقب">` : ''} — مدير المشروع: <b>${esc(sA.managerName || '—')}</b>${sA.managerSigUrl ? ` <img class="p-sig" src="${esc(sA.managerSigUrl)}" alt="توقيع مدير المشروع">` : ''} — المستلم: <b>${esc(sA.receiverName || '—')}</b>${sA.receiverDate ? ' (تاريخه: ' + esc(sA.receiverDate) + ')' : ''}</td></tr>` : ''}
     </table>
     <div class="print-att"><b>المرفقات:</b> ملف رخصة الحفر الصادر من منصة بلدي — ${r.attachmentName ? `<a href="${attUrl || '#'}" target="_blank">${esc(r.attachmentName)}</a>` : '—'} (الملف مرفق مع الطلب ولا يُدمج داخل الاستمارة)</div>
     <p class="print-foot">طُبع من منصة وصل في ${fmtDate(nowISO())}</p>
