@@ -163,7 +163,7 @@ function seedLocal() {
       { $id: 'u-supervisor', name: 'المشرف',  passHash: '240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9', role: 'supervisor', contractorNo: '' },
       { $id: 'u-lab',        name: 'المختبر', passHash: '3705b578e8fcb1b82a94ad917881ec248bbd4111645e91aed3c19af12d82116f', role: 'lab',        contractorNo: '' },
       { $id: 'u-insp',       name: 'المراقب', passHash: '2bc889f051d5ebe9768b322aa806c1a17ba00f253ec4c1515d51ef99fa386aa0', role: 'inspector',  contractorNo: '' },
-      { $id: 'u-rcv',        name: 'المستلم', passHash: '655170c5b3d0be7a3fbc94bee03e7827a97bd8c79fc18f680c769f93835176db', role: 'receiver',   contractorNo: '' },
+      { $id: 'u-rcv',        name: 'المستلم', passHash: 'de85c16ca22a30f691563fbd6681a0dfd4c779914a77c2262089de3fd069606f', role: 'receiver',   contractorNo: '' },
       { $id: 'u-mgr',        name: 'مدير المشروع', passHash: '49a0ac18e26df0b0724f5ac5837e436b336527485fc0a388f578913d6ee70e67', role: 'manager', contractorNo: '' }
     ];
     for (let i = 1; i <= 17; i++) {
@@ -265,19 +265,35 @@ const Store = {
   _squash(s) { return this._norm(s).replace(/\s+/g, ''); },
   /* التحقق من الحساب عبر قاعدة بيانات Appwrite بمطابقة مباشرة فقط:
      لا تُجلب قائمة المستخدمين ولا كلمات المرور إلى المتصفح إطلاقاً،
-     ولا تُعرض أسماء الحسابات في أي مكان بالواجهة */
+     ولا تُعرض أسماء الحسابات في أي مكان بالواجهة.
+     المسار الأول: تطابق الاسم حرفياً كما هو في قاعدة البيانات.
+     المسار الثاني (nameNorm): تطابق الاسم بعد توحيده (حذف المسافات الزائدة،
+     توحيد الهمزات أ/إ/آ→ا والة→ه والى→ي والأرقام العربية الشرقية وإزالة
+     التشكيل والمحارف الخفية) — فإدخال (مقاول1) أو (مقاول 1) أو (مقاو1 بإهمال
+     الهمزة) كلها تصل إلى الحساب نفسه، دون تغيير اسم الحساب أو كلمة مروره */
   async login(name, password) {
     const norm = s => this._norm(s);
     const squash = s => this._squash(s);
     const np = norm(password), sqp = squash(password);
     if (MODE === 'appwrite') {
-      const q = [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', String(password || '')), aw.Q.limit(1)];
+      const pw = String(password || '');
+      // مسارات الاسم: حرفي ثم الموحّد (ثم إضافة مسافة إن كان الإدخال ملتصقاً لا تُطابق شيئاً بالمسار الحرفي)
+      const attempts = [
+        [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', pw)],
+        [aw.Q.equal('nameNorm', squash(name)), aw.Q.equal('password', pw)]
+      ];
+      const npw = pw.replace(/[\u0660-\u0669]/g, d => String.fromCharCode(d.charCodeAt(0) - 0x0660 + 48))
+                    .replace(/[\u06F0-\u06F9]/g, d => String.fromCharCode(d.charCodeAt(0) - 0x06F0 + 48));
+      if (npw !== pw) attempts.push([aw.Q.equal('nameNorm', squash(name)), aw.Q.equal('password', npw)]);
       try {
-        const res = aw.api === 'rows'
-          ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: q })
-          : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
-        const hit = (res.rows || res.documents || [])[0];
-        if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
+        for (const q of attempts) {
+          q.push(aw.Q.limit(1));
+          const res = aw.api === 'rows'
+            ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: q })
+            : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
+          const hit = (res.rows || res.documents || [])[0];
+          if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
+        }
       } catch (e) {
         throw new Error('تعذر الاتصال بخدمة الحسابات — تحقق من إعدادات Appwrite والاتصال بالإنترنت');
       }
@@ -515,8 +531,10 @@ function bindLogin() {
       writeLS(LS.session, session);
       enterApp();
     } catch (ex) {
-      err.textContent = (ex && ex.message ? ex.message : 'تعذر تسجيل الدخول')
-        + (MODE === 'appwrite' ? ' — تحقق من إعدادات Appwrite والمنصة المضافة للمشروع' : '');
+      const msg = (ex && ex.message ? ex.message : 'تعذر تسجيل الدخول');
+      /* تلميح إعدادات Appwrite يظهر فقط عند تعذر الاتصال فعلياً —
+         وليس عند خطأ الاسم أو كلمة المرور حتى لا يُربك المستخدم */
+      err.textContent = msg + (MODE === 'appwrite' && msg.includes('تعذر الاتصال') ? ' — تحقق من إعدادات Appwrite والمنصة المضافة للمشروع' : '');
       err.classList.remove('hidden');
     }
     btn.disabled = false; btn.textContent = 'تسجيل الدخول';
@@ -1971,33 +1989,49 @@ async function exportRequestPdf(r) {
     if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch (e) {} }
     await inlineHolderImages(holder);
     preparePrintHolder(holder);
+    /* تضمين خط Tajawal داخل نسخة الطباعة نفسها (Base64) قبل الرسم:
+       1) يمنع خطأ قراءة أنماط جوجل البعيدة (SecurityError: cssRules)
+       2) يضمن ثبات التشكيل العربي والخط نفسه داخل PDF على كل الأجهزة والمتصفحات */
+    try {
+      const cssResp = await fetch('https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap', { mode: 'cors' });
+      let fontCss = await cssResp.text();
+      const fontUrls = [...new Set([...fontCss.matchAll(/url\((https:[^)]+?)\)/g)].map(m => m[1]))];
+      for (const fu of fontUrls) {
+        const b = await (await fetch(fu, { mode: 'cors' })).blob();
+        const d = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(b); });
+        fontCss = fontCss.split(fu).join(d);
+      }
+      const fs = document.createElement('style');
+      fs.textContent = fontCss;
+      holder.appendChild(fs);
+    } catch (e) { /* عند تعذر الجلب تُرسم الاستمارتان بخطوط الصفحة المحملة */ }
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     const SCALE = 2, PAGE_W = 794, PAGE_H = 1123; // مقاس A4 (210×297مم بدقة 96dpi)
-    const MM_PER_PX = 210 / PAGE_W; // 794px = 210mm
+    const Wpx = PAGE_W * SCALE, Hpx = PAGE_H * SCALE;
     let first = true;
     for (const el of [...holder.querySelectorAll('.official-form')]) {
       // رسم الاستمارة كما هي بمحرك المتصفح نفسه (foreignObject): تشكيل عربي سليم
       // واتصال حروف صحيح وترتيب كلمات دقيق — دون عكس النصوص أو تمددها
-      const dataUrl = await htmlToImage.toPng(el, { pixelRatio: SCALE, backgroundColor: '#ffffff', width: PAGE_W, cacheBust: false });
+      const dataUrl = await htmlToImage.toPng(el, { pixelRatio: SCALE, backgroundColor: '#ffffff', width: PAGE_W, cacheBust: false, skipFonts: true });
       const img = new Image();
       await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('تعذر معالجة صورة الاستمارة')); img.src = dataUrl; });
-      const sliceH = PAGE_H * SCALE;
-      const pages = Math.max(1, Math.ceil(img.height / sliceH));
-      for (let p = 0; p < pages; p++) {
-        const h = Math.min(sliceH, img.height - p * sliceH);
-        const slice = document.createElement('canvas');
-        slice.width = img.width; slice.height = h;
-        const sctx = slice.getContext('2d');
-        sctx.fillStyle = '#ffffff'; sctx.fillRect(0, 0, slice.width, slice.height);
-        sctx.drawImage(img, 0, p * sliceH, img.width, h, 0, 0, img.width, h);
-        if (!first) pdf.addPage();
-        first = false;
-        /* الارتفاع بمقياس نسبي (وليس 297مم إجبارية) — الصفحة الأخيرة الناقصة
-           تبقى بأبعادها الحقيقية فلا يحدث تمدد أو تشوه للنصوص والخانات */
-        const hMm = (h / SCALE) * MM_PER_PX;
-        pdf.addImage(slice, 'PNG', 0, 0, 210, hMm, undefined, 'FAST');
-      }
+      /* ===== استمارة واحدة = صفحة A4 واحدة (صفحتان للملف كله) =====
+         إذا تجاوز ارتفاع الاستمارة ارتفاع الصفحة تُصغَّر تصغيراً متناسباً موحّداً
+         (نفس المعامل للعرض والارتفاع — يحفظ النسب فلا أي تمدد أو تشوه أو تداخل)،
+         وتُرسم في أعلى الصفحة بعرضها الكامل. النتيجة دائماً:
+         الصفحة 1: استمارة طلب فحص مراحل إعادة الطبقات
+         الصفحة 2: استمارة طلب استلام نهائي للتصريح */
+      const k = Math.min(1, Hpx / img.height); // معامل تصغير موحّد (1 = بلا تصغير)
+      const dw = Math.round(img.width * k), dh = Math.round(img.height * k);
+      const page = document.createElement('canvas');
+      page.width = Wpx; page.height = Hpx;
+      const pctx = page.getContext('2d');
+      pctx.fillStyle = '#ffffff'; pctx.fillRect(0, 0, Wpx, Hpx);
+      pctx.drawImage(img, Math.round((Wpx - dw) / 2), 0, dw, dh);
+      if (!first) pdf.addPage();
+      first = false;
+      pdf.addImage(page, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
     }
     return pdf;
   } finally { document.body.removeChild(holder); }
@@ -2007,30 +2041,34 @@ function pdfFileName(r) {
   return ((r.data && r.data.requestNo) || 'wasl-request') + '.pdf';
 }
 
-/* النسخة النهائية: تُحفظ في حاوية المرفقات ويرتبط معرفها ببيانات الطلب داخل الأرشيف */
+/* النسخة النهائية: تُحفظ في حاوية المرفقات ويرتبط معرفها ببيانات الطلب داخل الأرشيف
+   pdfVer = 2: إصدار النسخة — الطلبات القديمة (النسخة 1 المأخوذة قبل الإصلاح)
+   تُتجاهل نسختها المحفوظة وتُبنى نسخة جديدة سليمة تلقائياً عند أول تنزيل */
+const PDF_VER = 2;
 async function generateAndStorePdf(r) {
   const pdf = await exportRequestPdf(r);
   const blob = pdf.output('blob');
   const file = new File([blob], pdfFileName(r), { type: 'application/pdf' });
   const att = await Store.uploadAttachment(file);
   const fresh = freshReq(r);
-  const data = { ...fresh.data, pdfFileId: att.id, pdfName: att.name, pdfAt: nowISO() };
+  const data = { ...fresh.data, pdfFileId: att.id, pdfName: att.name, pdfAt: nowISO(), pdfVer: PDF_VER };
   const upd = await Store.updateRequest(r.id, { data: JSON.stringify(data), _keepStatus: true });
   const idx = requests.findIndex(x => x.id === r.id);
   if (idx >= 0) requests[idx] = upd;
   return att;
 }
 
-/* فتح/تنزيل نسخة PDF الطلب: النسخة النهائية المحفوظة في الأرشيف أولاً وإلا التوليد الفوري */
+/* فتح/تنزيل نسخة PDF الطلب: النسخة النهائية المحفوظة في الأرشيف أولاً (للإصدار الحالي فقط)
+   وإلا يُبنى PDF جديد فوراً من بيانات الطلب الفعلية */
 async function downloadRequestPdf(r, final) {
-  if (MODE === 'appwrite' && r.data && r.data.pdfFileId) {
+  if (MODE === 'appwrite' && r.data && r.data.pdfFileId && r.data.pdfVer === PDF_VER) {
     try { window.open(aw.st.getFileDownload(CONFIG.bucketId, r.data.pdfFileId), '_blank'); return; }
     catch (e) { /* نكمل بالتوليد المحلي */ }
   }
   const pdf = await exportRequestPdf(r);
   const blob = pdf.output('blob');
-  // النسخة النهائية تُحفظ في الأرشيف مرة واحدة بعد الاعتماد (وليس عند كل تنزيل)
-  if (final && !(r.data && r.data.pdfFileId)) { try { await generateAndStorePdf(r); } catch (e) { console.warn('تعذر حفظ النسخة النهائية في الأرشيف', e); } }
+  // النسخة النهائية تُحفظ في الأرشيف بعد الاعتماد (أو تُستبدل إذا كانت من إصدار أقدم)
+  if (final && !(r.data && r.data.pdfFileId && r.data.pdfVer === PDF_VER)) { try { await generateAndStorePdf(r); } catch (e) { console.warn('تعذر حفظ النسخة النهائية في الأرشيف', e); } }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = pdfFileName(r);
