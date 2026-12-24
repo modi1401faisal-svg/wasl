@@ -355,35 +355,51 @@ const RESTORES = ['تمت بالكامل', 'تمت جزئياً'];
 function viewNewRequest() {
   return `
   <section class="card">
-    <h2 class="card-title">إرسال طلب جديد — الاستمارتان معًا</h2>
-    <p class="muted" style="margin-bottom:12px;line-height:1.9">عبّئ الاستمارتين في هذا الطلب وسيُرسلان معًا كطلب واحد: <b>الاستمارة الأولى</b> فحص مرحلة إعادة طبقات الطريق، و<b>الاستمارة الثانية</b> الاستلام النهائي لتصريح الحفر.</p>
+    <h2 class="card-title">إرسال طلب جديد</h2>
+    <p class="muted" style="margin-bottom:14px;line-height:1.9">عبّئ <b>الاستمارتين</b> جنب بعض أدناه، ثم اضغط زر <b>الحفظ والإرسال</b> في الأسفل — سيُرسلان معًا كطلب واحد.</p>
     <form id="req-form" class="form-grid">
       <div class="section-title full">بيانات تصريح الحفر (بلدي) — مشتركة بين الاستمارتين</div>
       <div class="field"><label>رقم تصريح الحفر (بلدي) *</label><input name="permitNo" required placeholder="مثال: BL-2026-000000"></div>
       <div class="field"><label>تاريخ التصريح *</label><input name="permitDate" type="date" required></div>
       <div class="field"><label>الحي / المنطقة *</label><input name="district" required placeholder="اسم الحي"></div>
       <div class="field"><label>اسم الشارع *</label><input name="street" required placeholder="اسم الشارع أو رقمه"></div>
-      <div class="section-title full">الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</div>
-      <div class="field"><label>المرحلة المطلوب فحصها *</label>
-        <select name="rp_layer" required>
-          <option value="">اختر المرحلة…</option>
-          ${LAYERS.map(l => `<option>${l}</option>`).join('')}
-        </select></div>
-      <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date"></div>
-      <div class="field full"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" placeholder="مثال: خلطة أسفلتية بدرجة …"></div>
-      <div class="section-title full">الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</div>
-      <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required></div>
-      <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required></div>
-      <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required></div>
-      <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
-        <select name="ex_restore" required>
-          <option value="">اختر…</option>
-          ${RESTORES.map(x => `<option>${x}</option>`).join('')}
-        </select></div>
+
+      <div class="dual-grid full">
+        <div class="form-pane">
+          <div class="pane-head">
+            <span class="pane-num">الاستمارة الأولى</span>
+            <strong>فحص مرحلة إعادة طبقات الطريق</strong>
+            <span class="pane-desc">طلب فحص أحد مراحل رصف الطبقات قبل متابعة الأعمال، مع إرفاق تصريح الحفر من بلدي</span>
+          </div>
+          <div class="field"><label>المرحلة المطلوب فحصها *</label>
+            <select name="rp_layer" required>
+              <option value="">اختر المرحلة…</option>
+              ${LAYERS.map(l => `<option>${l}</option>`).join('')}
+            </select></div>
+          <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date"></div>
+          <div class="field"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" placeholder="مثال: خلطة أسفلتية بدرجة …"></div>
+        </div>
+        <div class="form-pane">
+          <div class="pane-head">
+            <span class="pane-num">الاستمارة الثانية</span>
+            <strong>الاستلام النهائي لتصريح الحفر</strong>
+            <span class="pane-desc">طلب الاعتماد النهائي بعد إتمام الأعمال وإعادة الرصف والتنظيف، مع إرفاق التصريح</span>
+          </div>
+          <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required></div>
+          <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required></div>
+          <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required></div>
+          <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
+            <select name="ex_restore" required>
+              <option value="">اختر…</option>
+              ${RESTORES.map(x => `<option>${x}</option>`).join('')}
+            </select></div>
+        </div>
+      </div>
+
       <div class="field full"><label>ملاحظات المقاول</label><textarea name="notes" rows="3" placeholder="أي ملاحظات تخص الطلب"></textarea></div>
       <div class="field full"><label>مرفق تصريح الحفر من بلدي — صورة أو PDF *</label><input name="attachment" type="file" accept="image/*,.pdf" required class="file-input"></div>
       <div class="form-actions full">
-        <button type="submit" class="btn primary">إرسال الطلب (الاستمارتان معًا)</button>
+        <button type="submit" class="btn primary">حفظ وإرسال الاستمارتين معًا</button>
         <button type="reset" class="btn ghost">تفريغ الحقول</button>
       </div>
     </form>
@@ -408,7 +424,7 @@ async function submitRequest(e) {
       notes: g('notes')
     };
     if (att.dataUrl) data.attachmentData = att.dataUrl;
-    data.history = [{ at: nowISO(), by: session.name, action: 'إرسال الطلب (الاستمارتان معًا) من المقاول', note: '' }];
+    data.history = [{ at: nowISO(), by: session.name, action: 'إرسال الاستمارتين معًا من المقاول', note: '' }];
     await Store.createRequest({
       contractorName: session.name,
       contractorNo: session.contractorNo || '',
@@ -423,7 +439,7 @@ async function submitRequest(e) {
     currentTab = 'myreq'; renderTabs(); renderView();
   } catch (err) {
     toast(err.message || 'تعذر إرسال الطلب', false);
-    btn.disabled = false; btn.textContent = 'إرسال الطلب (الاستمارتان معًا)';
+    btn.disabled = false; btn.textContent = 'حفظ وإرسال الاستمارتين معًا';
   }
 }
 
@@ -857,33 +873,49 @@ function editFormHtml(r) {
   const selLayer = LAYERS.map(l => `<option${l === rp.layer ? ' selected' : ''}>${l}</option>`).join('');
   const selRestore = RESTORES.map(x => `<option${x === ex.restore ? ' selected' : ''}>${x}</option>`).join('');
   return `
-  ${d.decision && d.decision.decision === 'reject' ? `<p class="warn-note">سبب الرفض من المشرف: ${esc(d.decision.comment || 'غير مذكور')} — عدّل البيانات ثم أعد الإرسال، وسيبدأ الطلب دورة مراجعة جديدة.</p>` : ''}
+  ${d.decision && d.decision.decision === 'reject' ? `<p class="warn-note">سبب الرفض من المشرف: ${esc(d.decision.comment || 'غير مذكور')} — عدّل بيانات الاستمارتين ثم أعد إرسالهما معًا، وسيبدأ الطلب دورة مراجعة جديدة.</p>` : ''}
   <form id="edit-form" class="form-grid">
     <div class="section-title full">بيانات تصريح الحفر (بلدي) — مشتركة بين الاستمارتين</div>
     <div class="field"><label>رقم تصريح الحفر (بلدي) *</label><input name="permitNo" required value="${esc(d.permitNo || '')}"></div>
     <div class="field"><label>تاريخ التصريح *</label><input name="permitDate" type="date" required value="${esc(d.permitDate || '')}"></div>
     <div class="field"><label>الحي / المنطقة *</label><input name="district" required value="${esc(d.district || '')}"></div>
     <div class="field"><label>اسم الشارع *</label><input name="street" required value="${esc(d.street || '')}"></div>
-    <div class="section-title full">الاستمارة الأولى — فحص مرحلة إعادة طبقات الطريق</div>
-    <div class="field"><label>المرحلة المطلوب فحصها *</label>
-      <select name="rp_layer" required>
-        <option value="">اختر المرحلة…</option>
-        ${selLayer}
-      </select></div>
-    <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date" value="${esc(rp.execDate || '')}"></div>
-    <div class="field full"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" value="${esc(rp.materials || '')}"></div>
-    <div class="section-title full">الاستمارة الثانية — الاستلام النهائي لتصريح الحفر</div>
-    <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required value="${esc(ex.length || '')}"></div>
-    <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required value="${esc(ex.width || '')}"></div>
-    <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required value="${esc(ex.finishDate || '')}"></div>
-    <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
-      <select name="ex_restore" required>
-        <option value="">اختر…</option>
-        ${selRestore}
-      </select></div>
+
+    <div class="dual-grid full">
+      <div class="form-pane">
+        <div class="pane-head">
+          <span class="pane-num">الاستمارة الأولى</span>
+          <strong>فحص مرحلة إعادة طبقات الطريق</strong>
+          <span class="pane-desc">طلب فحص أحد مراحل رصف الطبقات قبل متابعة الأعمال، مع إرفاق تصريح الحفر من بلدي</span>
+        </div>
+        <div class="field"><label>المرحلة المطلوب فحصها *</label>
+          <select name="rp_layer" required>
+            <option value="">اختر المرحلة…</option>
+            ${selLayer}
+          </select></div>
+        <div class="field"><label>تاريخ تنفيذ الطبقة</label><input name="rp_execDate" type="date" value="${esc(rp.execDate || '')}"></div>
+        <div class="field"><label>نوع الخلطة / المواد المستخدمة</label><input name="rp_materials" value="${esc(rp.materials || '')}"></div>
+      </div>
+      <div class="form-pane">
+        <div class="pane-head">
+          <span class="pane-num">الاستمارة الثانية</span>
+          <strong>الاستلام النهائي لتصريح الحفر</strong>
+          <span class="pane-desc">طلب الاعتماد النهائي بعد إتمام الأعمال وإعادة الرصف والتنظيف، مع إرفاق التصريح</span>
+        </div>
+        <div class="field"><label>طول الحفر (م) *</label><input name="ex_length" type="number" min="0" step="0.1" required value="${esc(ex.length || '')}"></div>
+        <div class="field"><label>عرض الحفر (م) *</label><input name="ex_width" type="number" min="0" step="0.1" required value="${esc(ex.width || '')}"></div>
+        <div class="field"><label>تاريخ الانتهاء من الأعمال *</label><input name="ex_finishDate" type="date" required value="${esc(ex.finishDate || '')}"></div>
+        <div class="field"><label>حالة إعادة الرصف والتنظيف *</label>
+          <select name="ex_restore" required>
+            <option value="">اختر…</option>
+            ${selRestore}
+          </select></div>
+      </div>
+    </div>
+
     <div class="field full"><label>ملاحظات المقاول</label><textarea name="notes" rows="3">${esc(d.notes || '')}</textarea></div>
     <div class="field full"><label>استبدال مرفق التصريح (اختياري — اتركه فارغًا للإبقاء على المرفق الحالي)</label><input name="attachment" type="file" accept="image/*,.pdf" class="file-input"></div>
-    <div class="form-actions full"><button class="btn primary" type="submit">حفظ التعديلات وإعادة إرسال الطلب</button></div>
+    <div class="form-actions full"><button class="btn primary" type="submit">حفظ التعديلات وإعادة إرسال الاستمارتين</button></div>
   </form>`;
 }
 
@@ -894,6 +926,7 @@ async function submitEditRequest(e, id) {
   if (!r) return;
   const btn = form.querySelector('button[type=submit]');
   btn.disabled = true; btn.textContent = 'جارِ الحفظ وإعادة الإرسال…';
+  // (يُرسل التعديل للاستمارتين معًا في نفس الطلب)
   try {
     const file = form.attachment.files[0];
     let att = null;
