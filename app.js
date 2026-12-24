@@ -19,6 +19,7 @@
 /* ------------------------------ الإعدادات ---------------------------- */
 const CONFIG = {
   endpoint: 'https://cloud.appwrite.io/v1',
+  projectId: '6b2c0bd0002e87caedf0',   // معرف مشروعك في Appwrite
   databaseId: '6b2c0f84001d32499420',  // معرف قاعدة البيانات
   usersTableId: '6b2c0fd700306ddd346a', // معرف جدول المستخدمين
   requestsTableId: '6b2c2cfd003d4aa68c00', // معرف جدول الطلبات
@@ -118,18 +119,34 @@ function normalizeReq(d) {
 const Store = {
   mode: MODE,
   async login(name, password) {
-    name = name.trim();
+    // تطبيع خفيف: إزالة المسافات الزائدة، توحيد حالة الأحرف، حذف التشكيل والتطويل
+    const norm = s => String(s || '').toLowerCase()
+      .replace(/[\u064B-\u0652\u0640]/g, '')
+      .replace(/\s+/g, ' ').trim();
+    const squash = s => norm(s).replace(/\s+/g, '');
+    const nn = norm(name), np = norm(password);
+    const sq = squash(name), sqp = squash(password);
+    let users = [];
     if (MODE === 'appwrite') {
-      const q = [aw.Q.equal('name', name), aw.Q.equal('password', password), aw.Q.limit(1)];
+      // المحاولة الأولى: مطابقة مباشرة بالضبط
+      const q = [aw.Q.equal('name', String(name || '').trim()), aw.Q.equal('password', String(password || '')), aw.Q.limit(1)];
       const res = aw.api === 'rows'
         ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: q })
         : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, q);
-      const u = (res.rows || res.documents || [])[0];
-      if (!u) throw new Error('الاسم أو كلمة المرور غير صحيحة');
-      return { id: u.$id, name: u.name, role: u.role, contractorNo: u.contractorNo || '' };
+      const hit = (res.rows || res.documents || [])[0];
+      if (hit) return { id: hit.$id, name: hit.name, role: hit.role, contractorNo: hit.contractorNo || '' };
+      // المحاولة الثانية: مطابقة متسامحة (حالة الأحرف، المسافات، التشكيل)
+      const all = aw.api === 'rows'
+        ? await aw.db.listRows({ databaseId: CONFIG.databaseId, tableId: TBL.users, queries: [aw.Q.limit(100)] })
+        : await aw.db.listDocuments(CONFIG.databaseId, TBL.users, [aw.Q.limit(100)]);
+      users = all.rows || all.documents || [];
+    } else {
+      users = readLS(LS.users, []);
     }
-    const u = readLS(LS.users, []).find(x => x.name === name && x.password === password);
-    if (!u) throw new Error('الاسم أو كلمة المرور غير صحيحة');
+    const u = users.find(x =>
+      (norm(x.name) === nn && norm(x.password) === np) ||
+      (squash(x.name) === sq && squash(x.password) === sqp));
+    if (!u) throw new Error('الاسم أو كلمة المرور غير صحيحة — تأكد من الكتابة كما هي بالضبط');
     return { id: u.$id, name: u.name, role: u.role, contractorNo: u.contractorNo || '' };
   },
 
@@ -256,6 +273,15 @@ function enterApp() {
 
 /* ------------------------ شاشة الدخول بالاسم ------------------------- */
 function bindLogin() {
+  // منع الكيبورد (خاصة الجوال) من تكبير الحروف أو تصحيح الإدخال تلقائيًا
+  ['login-name', 'login-pass'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.setAttribute('autocapitalize', 'none');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('spellcheck', 'false');
+    }
+  });
   if (MODE === 'local') {
     $('#demo-hint').classList.remove('hidden');
     $('#demo-hint').innerHTML = '<b>حسابات التجربة (الوضع المحلي):</b><br>' +
@@ -417,6 +443,7 @@ function viewMyRequests() {
     <div class="req-list">${mine.map(reqCard).join('') || '<p class="muted">لا توجد طلبات بعد — أرسل طلبك الأول من تبويب "طلب جديد".</p>'}</div>
   </section>`;
 }
+
 /* ------------------- قوائم العمل (المختبر / المراقب) ------------------ */
 function viewQueue(actionLabel, allowedStatus, hint) {
   const pending = requests.filter(r => r.status === allowedStatus).length;
@@ -812,9 +839,9 @@ function buildPrint(r) {
 seedLocal();
 session = readLS(LS.session, null);
 
- $('#modal-close').onclick = () => $('#modal').classList.add('hidden');
- $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') $('#modal').classList.add('hidden'); });
- $('#logout-btn').onclick = () => { localStorage.removeItem(LS.session); location.reload(); };
+$('#modal-close').onclick = () => $('#modal').classList.add('hidden');
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') $('#modal').classList.add('hidden'); });
+$('#logout-btn').onclick = () => { localStorage.removeItem(LS.session); location.reload(); };
 
 bindLogin();
 
