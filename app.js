@@ -2149,3 +2149,156 @@ $('#logout-btn').onclick = () => { localStorage.removeItem(LS.session); location
 bindLogin();
 
 if (session && session.name && session.role) enterApp();
+/* =====================================================================
+   تنبيه الطلبات الجديدة من المقاولين — للمشرف والمراقب (إضافة قائمة بذاتها)
+   ---------------------------------------------------------------------
+   • يعمل بمجرد فتح الصفحة: يفحص الطلبات المرسلة من المقاولين والتي لم
+     تُنجز بعد، ويعرض تنبيهاً واضحاً بعدد الطلبات وأرقامها.
+   • يعيد الفحص تلقائياً كل دقيقتين، وعند العودة إلى تبويب الصفحة،
+     وفور تسجيل الدخول.
+   • المشرف: يُنبَّه عن كل طلب غير منتهٍ (جديد / قيد المراجعة / بانتظار الاعتماد).
+   • المراقب: يُنبَّه عن الطلبات التي أنهى المختبر فحصها وهي بانتظار معاينته.
+   • لا توجد طلبات جديدة → لا يظهر أي تنبيه. تنبيه قراءة فقط لا يعدّل أي
+     بيانات ولا يلمس الاستمارتين الأصليتين ولا مربعاتهما.
+   ===================================================================== */
+(function () {
+  if (window.__waslNewRequestAlert) return;       // حماية من التكرار عند اللصق مرتين
+  window.__waslNewRequestAlert = true;
+
+  const ENDPOINT = 'https://cloud.appwrite.io/v1';
+  const PROJECT  = '6b2c0bd0002e87caedf0';        // معرف مشروع Appwrite
+  const DB_ID    = '6b2c0f84001d32499420';        // معرف قاعدة البيانات
+  const REQ_COL  = '6b2c2cfd003d4aa68c00';        // معرف جدول الطلبات
+  const POLL_SEC = 120;                           // الفحص الدوري: كل دقيقتين
+
+  /* حالات الانتظار المهمة لكل دور — لإضافة تنبيه للمختبر لاحقاً:
+     أضِف سطر lab: ['new'] وأضفه في ROLE_NAMES و HINT */
+  const PENDING = {
+    supervisor: ['new', 'lab_done', 'inspected'],
+    inspector:  ['lab_done']
+  };
+  const ROLE_NAMES = { supervisor: 'المشرف', inspector: 'المراقب' };
+  const HINT = {
+    supervisor: 'بحاجة إلى متابعة واعتماد',
+    inspector:  'بانتظار المعاينة الميدانية'
+  };
+
+  const origTitle = document.title;
+  let lastShown = 0;   // آخر عدد أُظهر له تنبيه (لمنع تكرار نفس التنبيه بعد الإخفاء)
+  let banner = null;
+  let started = false;
+  let lastAuto = 0;
+
+  function getSession() {
+    try { if (typeof session !== 'undefined' && session && session.role) return session; } catch (e) {}
+    try {
+      const s = JSON.parse(localStorage.getItem('wasl_session_v1') || 'null');
+      if (s && s.role) return s;
+    } catch (e) {}
+    return null;
+  }
+
+  /* صياغة عربية سليمة لعدد الطلبات */
+  function phrase(n) {
+    if (n === 1) return 'طلب جديد واحد';
+    if (n === 2) return 'طلبان جديدان';
+    if (n <= 10) return n + ' طلبات جديدة';
+    return n + ' طلبًا جديدًا';
+  }
+
+  async function fetchRequests() {
+    const url = ENDPOINT + '/databases/' + DB_ID + '/collections/' + REQ_COL + '/documents?limit=100';
+    const res = await fetch(url, { headers: { 'X-Appwrite-Project': PROJECT } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return (await res.json()).documents || [];
+  }
+
+  function reqNoOf(doc) {
+    try {
+      const d = JSON.parse(doc.data || '{}');
+      return d.requestNo || d.permitNo || '';
+    } catch (e) { return ''; }
+  }
+
+  function hide() {
+    if (banner) { banner.remove(); banner = null; }
+  }
+
+  function restoreTitle() { document.title = origTitle; }
+
+  function show(role, n, pend) {
+    hide();
+    const nums = pend.map(reqNoOf).filter(Boolean);
+    const head = nums.slice(0, 4).join('، ');
+    const more = nums.length > 4 ? ' + ' + (nums.length - 4) + ' أخرى' : '';
+
+    banner = document.createElement('div');
+    banner.dir = 'rtl';
+    banner.className = 'wasl-notify-banner';
+    banner.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:99999;'
+      + 'background:#183B43;color:#fff;border:1px solid #B58A58;border-radius:12px;'
+      + 'box-shadow:0 10px 30px rgba(24,59,67,.35);padding:14px 18px;max-width:92vw;'
+      + 'font-family:Tajawal,sans-serif;line-height:1.7;direction:rtl;text-align:right';
+    banner.innerHTML =
+      '<div style="font-weight:800;font-size:15px;color:#E8E4D9">'
+      + 'لديك ' + phrase(n) + ' من المقاولين — ' + HINT[role]
+      + '</div>'
+      + (head
+        ? '<div style="font-size:13px;color:#A8B5A0;margin-top:4px">أرقام الطلبات: ' + head + more + '</div>'
+        : '')
+      + '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">'
+      + '<button type="button" data-act="view" style="background:#B58A58;color:#fff;border:none;border-radius:8px;padding:6px 14px;font-family:inherit;font-weight:700;cursor:pointer">تحديث وعرض الطلبات</button>'
+      + '<button type="button" data-act="hide" style="background:transparent;color:#E8E4D9;border:1px solid #A8B5A0;border-radius:8px;padding:6px 14px;font-family:inherit;cursor:pointer">إخفاء التنبيه</button>'
+      + '</div>';
+    banner.addEventListener('click', e => {
+      const act = e.target && e.target.getAttribute && e.target.getAttribute('data-act');
+      if (act === 'view') { lastShown = n; hide(); location.reload(); }
+      if (act === 'hide') { lastShown = n; hide(); }
+    });
+    document.body.appendChild(banner);
+    document.title = '(' + n + ') ' + origTitle;
+  }
+
+  async function check() {
+    const s = getSession();
+    if (!s || !PENDING[s.role]) { hide(); restoreTitle(); return; }
+    try {
+      const docs = await fetchRequests();
+      const pend = docs.filter(d => PENDING[s.role].includes(String(d.status || 'new')));
+      const n = pend.length;
+      console.info('[وصل] فحص الطلبات الجديدة — الدور: ' + (ROLE_NAMES[s.role] || s.role) + ' — الطلبات قيد الإجراء: ' + n);
+      if (!n) { lastShown = 0; hide(); restoreTitle(); return; }
+      if (n > lastShown) show(s.role, n, pend);          // طلبات جديدة زائدة عن آخر تنبيه
+      else document.title = '(' + n + ') ' + origTitle;  // نفس العدد: تحديث عدّاد التبويب فقط
+    } catch (e) {
+      console.warn('[وصل] تعذر فحص الطلبات الجديدة — سيُعاد الفحص تلقائياً', e);
+    }
+  }
+
+  /* منع تكرار الفحص المتقارب للفحص الدوري فقط —
+     أما فور تسجيل الدخول فالفحص يجري دائماً (force = true) */
+  function autoCheck(force) {
+    const now = Date.now();
+    if (!force && now - lastAuto < 15000) return;
+    lastAuto = now;
+    check();
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    setTimeout(() => autoCheck(true), 1500);  // بمجرد فتح الصفحة
+    setInterval(() => autoCheck(false), POLL_SEC * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) autoCheck(false); });
+    /* فور تسجيل الدخول (تظهر واجهة التطبيق) — فحص فوري بلا مهلة */
+    const appEl = document.getElementById('app');
+    if (appEl && 'MutationObserver' in window) {
+      new MutationObserver(() => {
+        if (!appEl.classList.contains('hidden')) autoCheck(true);
+      }).observe(appEl, { attributes: true, attributeFilter: ['class'] });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();
